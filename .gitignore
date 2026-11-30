@@ -88,3 +88,40 @@ _push_err.txt
 uvicorn_test.log
 root_response.txt
 
+# Debug / temp scripts (one-off, not source)
+check_db.py
+read_serial.py
+verify_reporting.py
+_*.ps1
+_*.txt
+mon*.txt
+monitor*.txt
+off_reqid.txt
+cmd_status.txt
+server_boot.log
+server_start.log
+startup.log
+*_start.log
+*_startup.log
+
+# Temp build/flash helper scripts
+firmware/_*.py
+firmware/_*.ps1
+firmware/_*.txt
+firmware/_*.bat
+firmware/do_build.bat
+firmware/go_build_flash.bat
+firmware/curl_*.txt
+
+# Server temp files
+server/_*.txt
+server/run_bg.py
+server/start*.py
+server/start*.bat
+server/start*.log
+server/*_test.txt
+server/w*.txt
+
+# Uploaded images (user data, not source)
+server/static/uploads/
+

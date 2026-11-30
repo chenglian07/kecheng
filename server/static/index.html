@@ -7,8 +7,32 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>EgoLink W2 Remote Collect</title>
+<link rel="icon" href="data:,">
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+<script>
+// CDN 回退：如果 jsdelivr 被网络屏蔽，从备用源加载 ECharts
+if(typeof echarts==='undefined'){
+  document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.4.3/echarts.min.js"><\/script>');
+}
+</script>
+<script>
+// CDN 回退：如果 jsdelivr + cdnjs 都失败，从 unpkg 加载
+if(typeof echarts==='undefined'){
+  document.write('<script src="https://unpkg.com/echarts@5.4.3/dist/echarts.min.js"><\/script>');
+}
+</script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script>
+// CDN 回退：Three.js 备用源
+if(typeof THREE==='undefined'){
+  document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>');
+}
+</script>
+<script>
+if(typeof THREE==='undefined'){
+  document.write('<script src="https://unpkg.com/three@0.128.0/build/three.min.js"><\/script>');
+}
+</script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#0f1117;color:#e0e0e0;min-height:100vh}
@@ -38,6 +62,20 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft Y
 .rr:last-child{border-bottom:none}.rr .lb{color:#666;width:60px}
 .cs{text-align:center;padding:20px 16px}
 .bc{display:inline-flex;align-items:center;gap:8px;padding:14px 32px;border:none;border-radius:10px;font-size:16px;font-weight:600;cursor:pointer;color:#fff;background:linear-gradient(135deg,#3b82f6,#2563eb);box-shadow:0 4px 15px rgba(59,130,246,.3);transition:all .2s}
+/* Week 7: 图像面板 */
+.img-panel{text-align:center}
+.img-preview{width:100%;max-width:480px;margin:0 auto;border-radius:8px;overflow:hidden;background:#12141a;border:1px solid #2a2d35;min-height:200px;display:flex;align-items:center;justify-content:center;position:relative}
+.img-preview img{max-width:100%;max-height:360px;display:block}
+.img-preview .placeholder{color:#555;font-size:14px}
+.img-status{margin-top:8px;font-size:13px;padding:4px 12px;border-radius:6px;display:inline-block}
+.img-status.capturing{color:#f0a500;background:rgba(240,165,0,.1)}
+.img-status.success{color:#22c55e;background:rgba(34,197,94,.1)}
+.img-status.failed{color:#ef4444;background:rgba(239,68,68,.1)}
+.img-status.idle{color:#888;background:rgba(136,136,136,.1)}
+.img-time{font-size:11px;color:#666;margin-top:4px;font-family:"SF Mono",Monaco,monospace}
+.capture-btn{padding:10px 28px;border:none;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;color:#fff;background:linear-gradient(135deg,#8b5cf6,#7c3aed);box-shadow:0 4px 12px rgba(139,92,246,.3);transition:all .2s;margin-top:12px}
+.capture-btn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 16px rgba(139,92,246,.4)}
+.capture-btn:disabled{opacity:.5;cursor:not-allowed}
 .bc:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 20px rgba(59,130,246,.4)}.bc:disabled{opacity:.5;cursor:not-allowed}
 .tl{display:flex;align-items:center;justify-content:center;padding:16px 0;font-size:12px}
 .ts{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:60px}
@@ -129,7 +167,10 @@ tr:hover td{background:#1a1d24}
 <body>
 <div class="topbar">
 <div class="logo">Ego<span>Link</span></div><span class="wtag">WEEK 2</span>
-<select id="deviceSelect" onchange="fetchData();fetchCmdHistory()"><option value="">全部设备</option><option value="g02-s20251040108-esp32s3eye">g02-s20251040108-esp32s3eye</option></select>
+<select id="deviceSelect" onchange="fetchLatest();fetchTable();fetchCmdHistory()">
+  <option value="g02-s20251040108-esp32s3eye" selected>g02-s20251040108-esp32s3eye</option>
+  <option value="">全部设备</option>
+</select>
 <button id="rtBtn" class="rt-btn on" onclick="toggleAutoRefresh()">⏸️ 暂停实时更新</button>
 <div class="sb"><span class="sd" id="statusDot"></span><span id="statusText" style="color:#888">等待连接...</span></div>
 </div>
@@ -184,116 +225,342 @@ tr:hover td{background:#1a1d24}
 </div>
 <div id="helpEventsList" style="padding:12px 16px"><div class="em">暂无求助事件</div></div>
 </div>
+
+<!-- Week 7: 环境图像面板 -->
+<div class="cd" style="margin-bottom:16px">
+<div class="ch"><span class="ic">📷</span>环境图像 (Week7)<span class="mt" id="imgStatusBadge"></span></div>
+<div class="cb img-panel">
+  <div class="img-preview" id="imgPreview">
+    <span class="placeholder" id="imgPlaceholder">暂无图像</span>
+    <img id="imgDisplay" style="display:none" alt="采集图像">
+  </div>
+  <div>
+    <span class="img-status idle" id="imgStatus">等待采集</span>
+  </div>
+  <div class="img-time" id="imgTime"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+    <button class="capture-btn" id="captureBtn" onclick="triggerCapture()">📷 手动抓拍</button>
+    <button class="capture-btn" id="analyzeBtn" onclick="triggerAnalyze()" style="background:#6c5ce7;display:none">🔍 画面分析</button>
+    <button class="capture-btn" id="recaptureBtn" onclick="triggerCapture()" style="background:#e17055;display:none">🔄 重新采集</button>
+  </div>
+  <!-- Week 8: 视觉推理结果 -->
+  <div id="visionResult" style="display:none;margin-top:12px;padding:10px;background:#f8f9fa;border-radius:6px;border-left:3px solid #6c5ce7">
+    <div style="font-size:12px;color:#666;margin-bottom:6px">🧠 画面质量分析 (Week 8)</div>
+    <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+      <span id="visionLabel" style="font-size:14px;font-weight:600;padding:4px 10px;border-radius:4px;background:#dfe6e9">--</span>
+      <span id="visionScore" style="font-size:13px;color:#666">置信度: --</span>
+    </div>
+    <div id="visionReasoning" style="font-size:12px;color:#555;margin-top:6px"></div>
+    <div id="visionWarning" style="font-size:12px;color:#e17055;margin-top:6px;display:none">⚠️ 模型不确定，画面可能不可用</div>
+  </div>
+</div>
+</div>
 </div>
 <script>
-var DEVICES=new Set();var _chart=null,_pollTimer=null,_autoRefresh=true;
-var _tblBuilt=false;
-var TB=document.getElementById('tableBody');
-var SD=document.getElementById('statusDot');
-var ST=document.getElementById('statusText');
-var LU=document.getElementById('lastUpdate');
-var _failCount=0,FAIL_THRESHOLD=3,_serverOffsetMs=0;
-var CT=document.getElementById('cmdTimer');
-var BTN=document.getElementById('btnCollect');
-var CMD_CARD=document.getElementById('cmdCard');
-function sid(s){return s?s.substring(0,8)+'\u2026':s||''}
-function fmtT(s){if(!s)return'--';var d=new Date(s);return isNaN(d)?s:d.toLocaleTimeString('zh-CN',{hour12:false})}
-function us(id,cls){var el=document.getElementById(id);el.classList.remove('a','d','f');el.classList.add(cls)}
-function uc(id,ok){var el=document.getElementById(id);el.classList.remove('d','dof');el.classList.add(ok?'d':'dof')}
-async function syncServerTime(){try{var t0=Date.now();var r=await fetch('/api/server_time');var t1=Date.now();if(r.ok){var b=await r.json();if(b.server_time){var rtt=t1-t0;_serverOffsetMs=b.server_time*1000+(rtt/2)-(t0+t1)/2;console.log('ServerTime offset='+_serverOffsetMs.toFixed(0)+'ms RTT='+rtt+'ms')}}}catch(e){}}
-function serverNowMs(){return Date.now()+_serverOffsetMs}
-async function fetchData(){try{
-var dev=document.getElementById('deviceSelect').value;
-var u=dev?'/api/data?device_id='+encodeURIComponent(dev)+'&limit=20':'/api/data?limit=20';
-var resp=await fetch(u);if(!resp.ok)throw new Error('HTTP '+resp.status);
-var b=await resp.json();if(b.code!==0)throw new Error('API error');
-var recs=b.data||[];
-if(recs.length>0){var latest=recs[0];
-var latestMs=Date.parse(latest.ts_server);
-var isRecent=!isNaN(latestMs)&&(serverNowMs()-latestMs)<10000;
-if(isRecent){SD.className='sd on';ST.innerHTML='<strong>'+latest.device_id+'</strong>';
-}else if(!sPollId){SD.className='sd off';ST.textContent='\u8bbe\u5907\u79bb\u7ebf\uff08\u65e0\u65b0\u6570\u636e\uff09';}
-LU.textContent='\u66f4\u65b0: '+fmtT(latest.ts_server);
-if(!sPollId){us('s1','d');us('s2','d');us('s3','d');us('s4','d');uc('c1',1);uc('c2',1);uc('c3',1);
-document.getElementById('cmdTitle').textContent='\u2705 \u8bbe\u5907\u5728\u7ebf \u00b7 \u6570\u636e\u6301\u7eed\u91c7\u96c6\u4e2d';}
-document.getElementById('valX').textContent=(latest.ax!=null?latest.ax:0).toFixed(4);
-document.getElementById('valY').textContent=(latest.ay!=null?latest.ay:0).toFixed(4);
-document.getElementById('valZ').textContent=(latest.az!=null?latest.az:0).toFixed(4);
-document.getElementById('rawX').textContent=latest.raw_x!=null?latest.raw_x:'--';
-document.getElementById('rawY').textContent=latest.raw_y!=null?latest.raw_y:'--';
-document.getElementById('rawZ').textContent=latest.raw_z!=null?latest.raw_z:'--';
-updateImuChart(latest.ax||0,latest.ay||0,latest.az||0);
-updateImu3D(latest.ax||0,latest.ay||0,latest.az||0);
-recs.forEach(function(x){if(x.device_id)DEVICES.add(x.device_id)});updDevSel();_failCount=0;
-}else{if(!sPollId){SD.className='sd off';ST.textContent='\u6682\u65e0\u6570\u636e';LU.textContent='';}
-['valX','valY','valZ','rawX','rawY','rawZ'].forEach(function(i){document.getElementById(i).textContent='--'});_failCount=0;}
-document.getElementById('dataCount').textContent=recs.length+' \u6761';
-if(!recs.length){TB.innerHTML='<div class="em">\u6682\u65e0\u6570\u636e</div>';_tblBuilt=false;return}
-if(!_tblBuilt){TB.innerHTML='<table><thead><tr><th>\u65f6\u95f4</th><th>\u8bbe\u5907</th><th>X(g)</th><th>Y(g)</th><th>Z(g)</th><th>\u7c7b\u578b</th><th>ID</th></tr></thead><tbody id="tRows"></tbody></table>';_tblBuilt=true;}
-var tr=document.getElementById('tRows'),h='';
-for(var i=0;i<recs.length;i++){var rc=recs[i];
-var bd=rc.request_id?'<span class="bcl">\u8fdc\u7a0b\u91c7\u96c6</span>':'<span class="bok">\u5468\u671f</span>';
-var tm=rc.ts_server?fmtT(rc.ts_server):'--';
-h+='<tr><td>'+tm+'</td><td style="font-family:inherit">'+(rc.device_id||'')+'</td><td>'+(rc.ax!=null?rc.ax.toFixed(4):'--')+'</td><td>'+(rc.ay!=null?rc.ay.toFixed(4):'--')+'</td><td>'+(rc.az!=null?rc.az.toFixed(4):'--')+'</td><td>'+bd+'</td><td style="font-size:10px;color:#666">'+rc.id+'</td></tr>';}
-tr.innerHTML=h;
-}catch(e){_failCount++;console.error('fetchData('+_failCount+'/'+FAIL_THRESHOLD+'):',e);
-if(_failCount>=FAIL_THRESHOLD){SD.className='sd off';ST.textContent='\u8fde\u63a5\u5931\u8d25('+_failCount+'\u6b21): '+e.message;}}}
-async function fetchCmdHistory(){try{
-const dev=document.getElementById('deviceSelect').value;
-const u=dev?'/api/commands/history?device_id='+encodeURIComponent(dev)+'&limit=20':'/api/commands/history?limit=20';
-const r=await fetch(u);if(!r.ok)return;const b=await r.json();const cmds=b.data||[];
-document.getElementById('cmdHistCnt').textContent=cmds.length+' \u6761';
-const el=document.getElementById('cmdHistList');
-if(!cmds.length){el.innerHTML='<div class="em">\u6682\u65e0\u91c7\u96c6\u4efb\u52a1</div>';return}
-let h='';const st={'pending':'\u5f85\u5904\u7406','received':'\u5df2\u63a5\u6536','completed':'\u5df2\u5b8c\u6210','timeout':'\u8d85\u65f6','failed':'\u5931\u8d25'};
-const bc={'pending':'bp','received':'br','completed':'bo','timeout':'bt','failed':'bt'};
-for(const c of cmds)h+='<div class="ci"><span class="csb '+(bc[c.status]||'bt')+'">'+(st[c.status]||c.status)+'</span><span class="cid" title="'+c.request_id+'">'+sid(c.request_id)+'</span><span class="ctm">'+fmtT(c.created_at)+'</span></div>';
-el.innerHTML=h;}catch(e){console.error(e)}}
-function updDevSel(){const sel=document.getElementById('deviceSelect'),cv=sel.value,ds=Array.from(DEVICES).sort();
-sel.innerHTML='<option value="">\u5168\u90e8\u8bbe\u5907</option>';
-ds.forEach(d=>{const o=document.createElement('option');o.value=d;o.textContent=d;if(d===cv)o.selected=true;sel.appendChild(o)});}
-var sRid=null,sPollId=null,sT0=null,sPollBusy=false,CMD_TIMEOUT_MS=70000;
-async function collectOnce(){
-var dev=document.getElementById('deviceSelect').value;
-if(!dev){alert('\u8bf7\u5148\u9009\u62e9\u4e00\u4e2a\u8bbe\u5907');return}
-BTN.disabled=true;BTN.textContent='\u23f3 \u4e0b\u53d1\u4e2d...';CMD_CARD.style.display='';
-try{await syncServerTime();
-var resp=await fetch('/api/commands',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:dev,timeout_sec:60})});
-var b=await resp.json();if(b.code!==0)throw new Error('\u521b\u5efa\u547d\u4ee4\u5931\u8d25');
-sRid=b.data.request_id;sT0=Date.parse(b.data.created_at);us('s1','a');
-CT.textContent='\u547d\u4ee4\u5df2\u4e0b\u53d1\uff0c\u7b49\u5f85\u8bbe\u5907\u54cd\u5e94...';
-if(sPollId)clearInterval(sPollId);sPollBusy=false;sPollId=setInterval(pollStatus,1500);
-}catch(e){BTN.disabled=false;BTN.textContent='\ud83d\udce1 \u91c7\u96c6\u4e00\u6b21\u6700\u65b0\u6570\u636e';
-CT.textContent='\u274c '+e.message;us('s1','f');}}
-async function pollStatus(){if(sPollBusy)return;sPollBusy=true;
-try{var resp=await fetch('/api/commands/'+sRid);
-if(!resp.ok){sPollBusy=false;return}
-var b=await resp.json();var cmd=b.data;if(!cmd){sPollBusy=false;return}
-var createdMs=Date.parse(cmd.created_at);
-var nowMs=b.server_time?b.server_time*1000:serverNowMs();
-var el=(nowMs-createdMs)/1000;if(el<0)el=0;
-var elStr=el.toFixed(1),st=cmd.status;
-if(st==='pending'){CT.textContent='\u7b49\u5f85\u8bbe\u5907\u8f6e\u8be2... '+elStr+'s / 60s'}
-else if(st==='received'){us('s1','d');us('s2','a');CT.textContent='\u8bbe\u5907\u5df2\u63a5\u6536\uff0c\u6b63\u5728\u4e0a\u4f20\u6570\u636e... '+elStr+'s'}
-else if(st==='completed'){us('s1','d');us('s2','d');us('s3','d');us('s4','d');uc('c1',1);uc('c2',1);uc('c3',1);
-CT.textContent='\u2705 \u91c7\u96c6\u5b8c\u6210\uff01\u7528\u65f6 '+elStr+'s';
-document.getElementById('cmdTitle').textContent='\u2705 \u8fdc\u7a0b\u91c7\u96c6\u6210\u529f';
-clearInterval(sPollId);sPollId=null;BTN.disabled=false;BTN.textContent='\ud83d\udce1 \u91c7\u96c6\u4e00\u6b21\u6700\u65b0\u6570\u636e';fetchData();fetchCmdHistory();}
-else if(st==='timeout'){us('s1','f');us('s2','f');CT.textContent='\u23f0 \u547d\u4ee4\u8d85\u65f6 ('+elStr+'s)';
-document.getElementById('cmdTitle').textContent='\u23f0 \u547d\u4ee4\u8d85\u65f6';
-clearInterval(sPollId);sPollId=null;BTN.disabled=false;BTN.textContent='\ud83d\udce1 \u91c7\u96c6\u4e00\u6b21\u6700\u65b0\u6570\u636e';fetchCmdHistory();}
-else if(st==='failed'){us('s1','f');us('s2','f');CT.textContent='\u274c \u547d\u4ee4\u6267\u884c\u5931\u8d25 ('+elStr+'s)';
-document.getElementById('cmdTitle').textContent='\u274c \u547d\u4ee4\u5931\u8d25';
-clearInterval(sPollId);sPollId=null;BTN.disabled=false;BTN.textContent='\ud83d\udce1 \u91c7\u96c6\u4e00\u6b21\u6700\u65b0\u6570\u636e';fetchCmdHistory();}
-if((nowMs-createdMs)>CMD_TIMEOUT_MS&&(st==='pending'||st==='received')){
-us('s1','f');us('s2','f');CT.textContent='\u23f0 \u5ba2\u6237\u7aef\u8d85\u65f6 ('+elStr+'s)';
-clearInterval(sPollId);sPollId=null;BTN.disabled=false;BTN.textContent='\ud83d\udce1 \u91c7\u96c6\u4e00\u6b21\u6700\u65b0\u6570\u636e';fetchCmdHistory();}
-}catch(e){console.error('pollStatus error:',e)}sPollBusy=false;}
-syncServerTime();fetchData();fetchCmdHistory();
-function startPolling(){if(_pollTimer)clearInterval(_pollTimer);_pollTimer=setInterval(fetchData,500);}
-function stopPolling(){if(_pollTimer){clearInterval(_pollTimer);_pollTimer=null;}}
-function toggleAutoRefresh(){_autoRefresh=!_autoRefresh;var btn=document.getElementById('rtBtn');if(_autoRefresh){btn.className='rt-btn on';btn.textContent='⏸️ 暂停实时更新';startPolling();}else{btn.className='rt-btn off';btn.textContent='▶️ 开始实时更新';stopPolling();}}
-startPolling();
+/* ============================================================
+   简化版前端 JS — 去掉了时钟同步、双源合并、假完成校验
+   数据获取：setInterval 1s 拉 /api/data?limit=1 更新顶部
+             setInterval 3s 拉 /api/data?limit=50 更新表格
+   命令轮询：直接信任后端 status 字段
+   ============================================================ */
+var DEVICES = new Set();
+var _autoRefresh = true;
+var _tblBuilt = false;
+var TB  = document.getElementById('tableBody');
+var SD  = document.getElementById('statusDot');
+var ST  = document.getElementById('statusText');
+var LU  = document.getElementById('lastUpdate');
+var CT  = document.getElementById('cmdTimer');
+var BTN = document.getElementById('btnCollect');
+var CMD_CARD = document.getElementById('cmdCard');
+var _failCount = 0, FAIL_THRESHOLD = 5;
+
+function sid(s) { return s ? s.substring(0, 8) + '\u2026' : (s || ''); }
+function fmtT(s) { if (!s) return '--'; var d = new Date(s); return isNaN(d) ? s : d.toLocaleTimeString('zh-CN', {hour12: false}); }
+function us(id, cls) { var el = document.getElementById(id); el.classList.remove('a','d','f'); el.classList.add(cls); }
+function uc(id, ok)  { var el = document.getElementById(id); el.classList.remove('d','dof'); el.classList.add(ok ? 'd' : 'dof'); }
+// ========== 简化版数据获取 ==========
+
+// --- 1. 获取最新 1 条数据 → 更新顶部数字 + 波形 + 3D ---
+var _lastRenderedId = 0;  // 用 id 防重复渲染同一条记录
+
+async function fetchLatest() {
+  if (!_autoRefresh) return;
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var url = '/api/data?limit=1' + (dev ? '&device_id=' + encodeURIComponent(dev) : '');
+    var resp = await fetch(url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    var body = await resp.json();
+    var recs = body.data || [];
+
+    if (recs.length === 0) {
+      document.getElementById('valX').textContent = '--';
+      document.getElementById('valY').textContent = '--';
+      document.getElementById('valZ').textContent = '--';
+      document.getElementById('rawX').textContent = '--';
+      document.getElementById('rawY').textContent = '--';
+      document.getElementById('rawZ').textContent = '--';
+      return;
+    }
+
+    var r = recs[0];
+    if (r.device_id) { DEVICES.add(r.device_id); updDevSel(); }
+
+    SD.className = 'sd on';
+    ST.innerHTML = '<strong>' + r.device_id + '</strong>';
+    LU.textContent = '更新: ' + fmtT(r.ts_server);
+
+    document.getElementById('valX').textContent = (r.ax != null ? r.ax : 0).toFixed(4);
+    document.getElementById('valY').textContent = (r.ay != null ? r.ay : 0).toFixed(4);
+    document.getElementById('valZ').textContent = (r.az != null ? r.az : 0).toFixed(4);
+    document.getElementById('rawX').textContent = r.raw_x != null ? r.raw_x : '--';
+    document.getElementById('rawY').textContent = r.raw_y != null ? r.raw_y : '--';
+    document.getElementById('rawZ').textContent = r.raw_z != null ? r.raw_z : '--';
+
+    // ECharts 波形图 + Three.js 3D
+    var curId = r.id || 0;
+    if (curId > _lastRenderedId) {
+      _lastRenderedId = curId;
+      if (typeof updateImuChart === 'function') {
+        try { updateImuChart(r.ax || 0, r.ay || 0, r.az || 0); } catch (e) {}
+      }
+    }
+    if (typeof updateImu3D === 'function') {
+      try { updateImu3D(r.ax || 0, r.ay || 0, r.az || 0); } catch (e) {}
+    }
+
+    _failCount = 0;
+  } catch (e) {
+    _failCount++;
+    if (_failCount >= FAIL_THRESHOLD) {
+      SD.className = 'sd off';
+      ST.textContent = '连接失败(' + _failCount + '次): ' + e.message;
+    }
+  }
+}
+
+// --- 2. 获取最新 50 条 → 更新底部 IMU 数据记录表格 ---
+async function fetchTable() {
+  if (!_autoRefresh) return;
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var tblUrl = '/api/data?limit=50' + (dev ? '&device_id=' + encodeURIComponent(dev) : '');
+    var resp = await fetch(tblUrl);
+    if (!resp.ok) return;
+    var body = await resp.json();
+    var recs = body.data || [];
+
+    // 过滤只保留 qma7981
+    recs = recs.filter(function(r) { return r.sensor === 'qma7981'; });
+
+    document.getElementById('dataCount').textContent = recs.length + ' 条';
+
+    if (recs.length === 0) {
+      TB.innerHTML = '<div class="em">暂无数据，等待板端上传...</div>';
+      _tblBuilt = false;
+      return;
+    }
+
+    // 每次强制重建表格，确保数据完全刷新
+    TB.innerHTML = '<table><thead><tr><th>时间</th><th>设备</th><th>X(g)</th><th>Y(g)</th><th>Z(g)</th><th>类型</th><th>ID</th></tr></thead><tbody id="tRows"></tbody></table>';
+    _tblBuilt = true;
+    var tr = document.getElementById('tRows');
+    if (!tr) return;
+    var h = '';
+    for (var i = 0; i < recs.length; i++) {
+      var rc = recs[i];
+      var badge = rc.request_id
+        ? '<span class="bcl">远程采集</span>'
+        : '<span class="bok">周期</span>';
+      var tm = rc.ts_server ? fmtT(rc.ts_server) : '--';
+      h += '<tr>'
+        + '<td>' + tm + '</td>'
+        + '<td style="font-family:inherit">' + (rc.device_id || '') + '</td>'
+        + '<td>' + (rc.ax != null ? rc.ax.toFixed(4) : '--') + '</td>'
+        + '<td>' + (rc.ay != null ? rc.ay.toFixed(4) : '--') + '</td>'
+        + '<td>' + (rc.az != null ? rc.az.toFixed(4) : '--') + '</td>'
+        + '<td>' + badge + '</td>'
+        + '<td style="font-size:10px;color:#666">' + rc.id + '</td>'
+        + '</tr>';
+    }
+    tr.innerHTML = h;
+  } catch (e) {
+    // 表格刷新失败不报错
+  }
+}
+
+// --- 3. 本地图片获取（ESP32 上传到 /api/images，每 2 秒轮询） ---
+async function fetchCloudImage() {
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var url = '/api/images/latest';
+    if (dev) url += '?device_id=' + encodeURIComponent(dev);
+    var resp = await fetch(url, {signal: AbortSignal.timeout(5000)});
+    if (!resp.ok) return;
+    var body = await resp.json();
+    var record = body.data;
+    if (!record || !record.file_path) return;
+    // 比较时间：created_at 是 ISO 字符串，__imgPendingSince 是毫秒时间戳
+    var imgMs = new Date(record.created_at).getTime();
+    var isNew = (window.__imgPendingSince > 0) && (imgMs >= window.__imgPendingSince);
+    if (!window.__imgPendingSince || isNew) {
+      var tsStr = fmtT(record.created_at);
+      window.showLocalImage(record.file_path, tsStr, record.image_id);
+    }
+  } catch (e) {
+    // 静默忽略
+  }
+}
+// ========== 命令历史 ==========
+async function fetchCmdHistory() {
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var u = dev
+      ? '/api/commands/history?device_id=' + encodeURIComponent(dev) + '&limit=20'
+      : '/api/commands/history?limit=20';
+    var r = await fetch(u);
+    if (!r.ok) return;
+    var b = await r.json();
+    var cmds = b.data || [];
+    document.getElementById('cmdHistCnt').textContent = cmds.length + ' 条';
+    var el = document.getElementById('cmdHistList');
+    if (!cmds.length) { el.innerHTML = '<div class="em">暂无采集任务</div>'; return; }
+    var h = '';
+    var stLabels = {pending:'待处理', received:'已接收', completed:'已完成', timeout:'超时', failed:'失败'};
+    var stBadge  = {pending:'bp', received:'br', completed:'bo', timeout:'bt', failed:'bt'};
+    for (var i = 0; i < cmds.length; i++) {
+      var c = cmds[i];
+      var cst = (c.status || '').trim().toLowerCase();
+      h += '<div class="ci">'
+        + '<span class="csb ' + (stBadge[cst] || 'bt') + '">' + (stLabels[cst] || c.status) + '</span>'
+        + '<span class="cid" title="' + c.request_id + '">' + sid(c.request_id) + '</span>'
+        + '<span class="ctm">' + fmtT(c.created_at) + '</span>'
+        + '</div>';
+    }
+    el.innerHTML = h;
+  } catch (e) { console.error('fetchCmdHistory:', e); }
+}
+
+// ========== 设备下拉 ==========
+function updDevSel() {
+  var sel = document.getElementById('deviceSelect');
+  var cv = sel.value;
+  var ds = Array.from(DEVICES).sort();
+  sel.innerHTML = '<option value="">全部设备</option>';
+  ds.forEach(function(d) {
+    var o = document.createElement('option');
+    o.value = d; o.textContent = d;
+    if (d === cv) o.selected = true;
+    sel.appendChild(o);
+  });
+}
+
+// ========== 简化版命令轮询 — 直接信任后端 status ==========
+var sRid = null, sPollId = null, sT0 = null;
+
+async function collectOnce() {
+  var dev = document.getElementById('deviceSelect').value;
+  if (!dev) { alert('请先选择一个设备'); return; }
+  BTN.disabled = true;
+  BTN.textContent = '⏳ 下发中...';
+  CMD_CARD.style.display = '';
+  try {
+    var resp = await fetch('/api/commands', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({device_id: dev, timeout_sec: 20})
+    });
+    var b = await resp.json();
+    if (b.code !== 0) throw new Error('创建命令失败: ' + (b.message || ''));
+    sRid = b.data.request_id;
+    sT0 = Date.now();
+    us('s1', 'a');
+    CT.textContent = '命令已下发，等待设备响应...';
+    if (sPollId) clearInterval(sPollId);
+    sPollId = setInterval(pollStatus, 2000);
+  } catch (e) {
+    BTN.disabled = false;
+    BTN.textContent = '📡 采集一次最新数据';
+    CT.textContent = '❌ ' + e.message;
+    us('s1', 'f');
+  }
+}
+
+async function pollStatus() {
+  if (!sRid) return;
+  try {
+    var resp = await fetch('/api/commands/' + sRid);
+    if (!resp.ok) return;
+    var b = await resp.json();
+    var cmd = b.data;
+    if (!cmd) return;
+    var elapsed = ((Date.now() - sT0) / 1000).toFixed(1);
+    // 关键修复：trim + 转小写，兼容大小写差异和前后空格
+    var st = (cmd.status || '').trim().toLowerCase();
+
+    if (st === 'pending') {
+      CT.textContent = '等待设备轮询... ' + elapsed + 's';
+    } else if (st === 'received') {
+      us('s1', 'd'); us('s2', 'a');
+      CT.textContent = '设备已接收，正在上传数据... ' + elapsed + 's';
+    } else if (st === 'completed') {
+      // 直接信任后端：status=completed 就是完成了
+      us('s1', 'd'); us('s2', 'd'); us('s3', 'd');
+      uc('c1', 1); uc('c2', 1); uc('c3', 1);
+      CT.textContent = '✅ 采集完成！用时 ' + elapsed + 's';
+      document.getElementById('cmdTitle').textContent = '✅ 远程采集成功';
+      clearInterval(sPollId); sPollId = null;
+      BTN.disabled = false; BTN.textContent = '📡 采集一次最新数据';
+      fetchCmdHistory();
+    } else if (st === 'timeout') {
+      us('s1', 'f'); us('s2', 'f');
+      CT.textContent = '⏰ 命令超时 (' + elapsed + 's)';
+      document.getElementById('cmdTitle').textContent = '⏰ 命令超时';
+      clearInterval(sPollId); sPollId = null;
+      BTN.disabled = false; BTN.textContent = '📡 采集一次最新数据';
+      fetchCmdHistory();
+    } else if (st === 'failed') {
+      us('s1', 'f'); us('s2', 'f');
+      CT.textContent = '❌ 命令执行失败 (' + elapsed + 's)';
+      document.getElementById('cmdTitle').textContent = '❌ 命令失败';
+      clearInterval(sPollId); sPollId = null;
+      BTN.disabled = false; BTN.textContent = '📡 采集一次最新数据';
+      fetchCmdHistory();
+    }
+
+    // 客户端兜底超时：20 秒
+    if ((Date.now() - sT0) > 20000 && (st === 'pending' || st === 'received')) {
+      us('s1', 'f'); us('s2', 'f');
+      CT.textContent = '⏰ 前端超时 (20s)，设备未响应';
+      clearInterval(sPollId); sPollId = null;
+      BTN.disabled = false; BTN.textContent = '📡 采集一次最新数据';
+      fetchCmdHistory();
+    }
+  } catch (e) {
+    console.error('pollStatus error:', e);
+  }
+}
+// ========== 实时开关 ==========
+function toggleAutoRefresh() {
+  _autoRefresh = !_autoRefresh;
+  var btn = document.getElementById('rtBtn');
+  if (_autoRefresh) {
+    btn.className = 'rt-btn on';
+    btn.textContent = '⏸️ 暂停实时';
+  } else {
+    btn.className = 'rt-btn off';
+    btn.textContent = '▶️ 继续实时';
+  }
+}
+
+// ========== 启动定时器 ==========
+fetchLatest();
+fetchTable();
+fetchCmdHistory();
+setInterval(fetchLatest, 200);      // 每 200ms 刷新最新数据（实时波形）
+setInterval(fetchTable, 500);       // 每 500ms 刷新底部表格
+setInterval(fetchCloudImage, 2000); // 每 2 秒轮询本地图片
 
 // ========== Week 3: 求助事件 ==========
 var _heTestCounter = 100;
@@ -397,7 +664,7 @@ async function createTestEvent(){
 fetchHelpEvents();
 setInterval(fetchHelpEvents,5000);
 
-setInterval(fetchCmdHistory,5000);setInterval(syncServerTime,60000);
+setInterval(fetchCmdHistory,5000);
 
 // ========== ECharts 三轴实时折线图 ==========
 var CHART_MAX_POINTS = 100;
@@ -548,6 +815,187 @@ function animateThree() {
 })();
 </script>
 
+<!-- Week 7: 图像面板 JS -->
+<script>
+(function(){
+  var imgDisplay=document.getElementById('imgDisplay');
+  var imgPlaceholder=document.getElementById('imgPlaceholder');
+  var imgStatus=document.getElementById('imgStatus');
+  var imgTime=document.getElementById('imgTime');
+  var captureBtn=document.getElementById('captureBtn');
+  var _capturing=false;
+  window.__imgPendingSince=0;   // 本次拍照请求起始时间戳(ms)，0=未等待
+
+  // 设置图像面板状态
+  function setImgState(state,timeStr,errMsg){
+    imgStatus.className='img-status '+state;
+    if(state==='capturing'){
+      imgStatus.textContent='⏳ 采集中...';
+      // 隐藏旧图，显示占位符
+      imgDisplay.style.display='none';
+      imgPlaceholder.style.display='';
+      imgPlaceholder.textContent='采集中...';
+      imgTime.textContent='';
+      captureBtn.disabled=true;
+    }else if(state==='success'){
+      imgStatus.textContent='✅ 采集成功';
+      imgDisplay.style.display='block';
+      imgPlaceholder.style.display='none';
+      imgTime.textContent='采集时间: '+(timeStr||'--');
+      captureBtn.disabled=false;
+    }else if(state==='failed'){
+      imgStatus.textContent='❌ 采集失败';
+      // 不显示旧图
+      imgDisplay.style.display='none';
+      imgPlaceholder.style.display='';
+      imgPlaceholder.textContent='❌ '+( errMsg||'采集失败');
+      imgTime.textContent='';
+      captureBtn.disabled=false;
+    }else{
+      imgStatus.textContent='等待采集';
+      captureBtn.disabled=false;
+    }
+    _capturing=(state==='capturing');
+  }
+
+  // (Canvas 测试假图 / 浏览器摄像头逻辑已移除 ——
+  //  图片现由 ESP32-S3-EYE 真实摄像头采集，Base64 上传公网后由本页渲染)
+
+  // 渲染公网返回的 Base64 图片（保留兼容）
+  window.showCloudImage=function(base64,timeStr){
+    if(!base64)return;
+    imgDisplay.src='data:image/jpeg;base64,'+base64;
+    imgDisplay.style.display='block';
+    imgPlaceholder.style.display='none';
+    imgStatus.textContent='✅ 采集成功';
+    imgStatus.className='img-status success';
+    imgTime.textContent='采集时间: '+(timeStr||'--');
+    captureBtn.disabled=false;
+    _capturing=false;
+    window.__imgPendingSince=0;
+  };
+
+  // 渲染本地上传的图片（ESP32 上传到 /api/images，file_path 如 /static/uploads/xxx.jpg）
+  window.showLocalImage=function(fileUrl,timeStr,imageId){
+    if(!fileUrl)return;
+    imgDisplay.src=fileUrl;
+    imgDisplay.style.display='block';
+    imgPlaceholder.style.display='none';
+    imgStatus.textContent='✅ 采集成功';
+    imgStatus.className='img-status success';
+    imgTime.textContent='采集时间: '+(timeStr||'--');
+    captureBtn.disabled=false;
+    _capturing=false;
+    window.__imgPendingSince=0;
+    // Week 8: 显示分析按钮，存储当前图片 ID
+    window.__currentImageId=imageId||null;
+    document.getElementById('analyzeBtn').style.display=imageId?'':'none';
+    // 隐藏之前的分析结果
+    document.getElementById('visionResult').style.display='none';
+    document.getElementById('recaptureBtn').style.display='none';
+  };
+
+  // 手动抓拍：向本地服务下发 take_photo 命令（ESP32 轮询执行并上传公网）
+  window.triggerCapture=function(requestId){
+    if(_capturing)return;
+    _capturing=true;
+    captureBtn.disabled=true;
+    window.__imgPendingSince=Date.now();
+    setImgState('capturing');
+
+    (async function(){
+      try{
+        var dev=document.getElementById('deviceSelect').value;
+        if(!dev){throw new Error('请先在下拉框选择一个设备');}
+        var resp=await fetch('/api/commands',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({device_id:dev,command_type:'take_photo',timeout_sec:90})
+        });
+        var b=await resp.json();
+        if(!resp.ok||b.code!==0)throw new Error(b.detail||'下发拍照命令失败');
+        imgStatus.textContent='⏳ 已下发拍照命令，等待板端上传...';
+        imgStatus.className='img-status capturing';
+        // 超时保护：90 秒后仍未收到新图则标记失败
+        setTimeout(function(){
+          if(_capturing){
+            _capturing=false;captureBtn.disabled=false;window.__imgPendingSince=0;
+            imgStatus.textContent='❌ 超时未收到图片';
+            imgStatus.className='img-status failed';
+          }
+        },90000);
+      }catch(e){
+        _capturing=false;captureBtn.disabled=false;window.__imgPendingSince=0;
+        setImgState('failed',null,e.message);
+      }
+    })();
+  };
+
+  // Week 8: 画面分析 — 调用视觉大模型
+  var _analyzing=false;
+  window.triggerAnalyze=function(){
+    if(_analyzing)return;
+    var imageId=window.__currentImageId;
+    if(!imageId){alert('没有可分析的图片，请先拍照');return;}
+    _analyzing=true;
+    var analyzeBtn=document.getElementById('analyzeBtn');
+    analyzeBtn.disabled=true;
+    analyzeBtn.textContent='⏳ 分析中...';
+
+    // 显示结果区域（加载中状态）
+    var visionResult=document.getElementById('visionResult');
+    var visionLabel=document.getElementById('visionLabel');
+    var visionScore=document.getElementById('visionScore');
+    var visionReasoning=document.getElementById('visionReasoning');
+    var visionWarning=document.getElementById('visionWarning');
+    visionResult.style.display='block';
+    visionLabel.textContent='分析中...';
+    visionLabel.style.background='#dfe6e9';
+    visionScore.textContent='置信度: --';
+    visionReasoning.textContent='正在调用视觉大模型...';
+    visionWarning.style.display='none';
+
+    fetch('/api/images/'+encodeURIComponent(imageId)+'/analyze',{method:'POST'})
+      .then(function(r){return r.json();})
+      .then(function(b){
+        _analyzing=false;
+        analyzeBtn.disabled=false;
+        analyzeBtn.textContent='🔍 画面分析';
+        if(b.code!==0||!b.data){
+          visionLabel.textContent='分析失败';
+          visionReasoning.textContent=b.message||'未知错误';
+          return;
+        }
+        var d=b.data;
+        // 标签显示 + 颜色
+        var labelColors={'可用':'#00b894','遮挡':'#fdcb6e','过暗':'#e17055','过曝':'#e17055','模糊':'#fdcb6e'};
+        visionLabel.textContent=d.label||'--';
+        visionLabel.style.background=labelColors[d.label]||'#dfe6e9';
+        visionLabel.style.color=(d.label==='可用')?'#fff':'#333';
+        // 置信度（注意：这是模型的置信度，不是正确率）
+        var score=d.score!=null?Number(d.score):0;
+        visionScore.textContent='置信度: '+(score*100).toFixed(0)+'%';
+        // 推理说明
+        visionReasoning.textContent=d.reasoning||'';
+        // 低置信度警告
+        if(score<0.6){
+          visionWarning.style.display='block';
+          document.getElementById('recaptureBtn').style.display='';
+        }else{
+          visionWarning.style.display='none';
+          document.getElementById('recaptureBtn').style.display='none';
+        }
+      })
+      .catch(function(e){
+        _analyzing=false;
+        analyzeBtn.disabled=false;
+        analyzeBtn.textContent='🔍 画面分析';
+        visionLabel.textContent='请求失败';
+        visionReasoning.textContent=e.message||'网络错误';
+      });
+  };
+})();
+</script>
+
 <!-- Week 4: Chat UI (HTML 必须在 JS 之前，确保 DOM 元素存在) -->
 <button id="chatFab" class="chat-fab" title="自然语言助手">🤖</button>
 <div id="chatPanel" class="chat-panel">
@@ -693,14 +1141,19 @@ function animateThree() {
         html+='<div class="tool-tag">📊 已查阅数据库最新记录</div>';
       }else if(body.tool_used==='request_new_collection'){
         html+='<div class="tool-tag">📡 已下发采集指令</div>';
-        setTimeout(function(){fetchData();},2000);
-        setTimeout(function(){fetchData();},7000);
+        setTimeout(function(){fetchLatest();fetchTable();},2000);
+        setTimeout(function(){fetchLatest();fetchTable();},7000);
       }else if(body.tool_used==='start_reporting'){
         html+='<div class="tool-tag">▶️ 已下发开始指令</div>';
         if(!_autoRefresh){toggleAutoRefresh();}
       }else if(body.tool_used==='stop_reporting'){
         html+='<div class="tool-tag">⏸️ 已下发暂停指令</div>';
         if(_autoRefresh){toggleAutoRefresh();}
+      }else if(body.tool_used==='take_photo'){
+        html+='<div class="tool-tag">📷 已下发拍照指令</div>';
+        // Week 7: 触发前端抓拍流程
+        var photoReqId=(body.data&&body.data.request_id)||null;
+        if(window.triggerCapture) window.triggerCapture(photoReqId);
       }
       thinkingEl.innerHTML=html;
       speak(body.reply||'');
@@ -807,7 +1260,7 @@ function animateThree() {
   micBtn.addEventListener('touchcancel',function(){if(_isRecording)stopRecording()});
 
   // 首次打开时显示欢迎消息
-  addBubble('你好！我是 EgoLink 智能助手 🤖<br>你可以：<br>• 打字或按住 🎤 说话<br>• "现在的数据是多少？"<br>• "帮我重新采集一次"<br>• "开始采集" / "停止采集"','assistant');
+  addBubble('你好！我是 EgoLink 智能助手 🤖<br>你可以：<br>• 打字或按住 🎤 说话<br>• "现在的数据是多少？"<br>• "帮我重新采集一次"<br>• "开始采集" / "停止采集"<br>• "拍张照片" / "看看环境"','assistant');
 })();
 </script>
 </body>

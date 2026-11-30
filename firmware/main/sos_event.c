@@ -53,7 +53,7 @@ static void generate_event_id(char *buf, size_t len)
     int64_t us = esp_timer_get_time();
     uint32_t rnd = esp_random();
     snprintf(buf, len, "SOS-%08llx-%04x",
-             (unsigned long long)(us / 1000), rnd & 0xFFFF);
+             (unsigned long long)(us / 1000), (unsigned int)(rnd & 0xFFFF));
 }
 
 static bool is_terminal_state(sos_state_t state)
@@ -110,8 +110,35 @@ static esp_err_t poll_event_status(const char *event_id, sos_event_t *out_update
     if (ret != ESP_OK || !response) {
         ESP_LOGW(TAG, "poll event status failed");
         return ESP_FAIL;
+    }
 
-/* ----- 上传任务 ----- */
+    cJSON *root = cJSON_Parse(response);
+    free(response);
+    if (!root) return ESP_FAIL;
+
+    cJSON *code = cJSON_GetObjectItem(root, "code");
+    cJSON *data = cJSON_GetObjectItem(root, "data");
+
+    if (!cJSON_IsNumber(code) || code->valueint != 0 || !data) {
+        cJSON_Delete(root);
+        return ESP_FAIL;
+    }
+
+    cJSON *status = cJSON_GetObjectItem(data, "status");
+    if (cJSON_IsString(status)) {
+        const char *st = status->valuestring;
+        if (strcmp(st, "acknowledged") == 0) {
+            out_updated->state = SOS_STATE_ACKNOWLEDGED;
+        } else if (strcmp(st, "cancelled") == 0) {
+            out_updated->state = SOS_STATE_CANCELLED;
+        }
+    }
+
+    cJSON_Delete(root);
+    return ESP_OK;
+}
+
+/* ----- Upload task ----- */
 
 static void upload_task(void *arg)
 {
@@ -244,8 +271,15 @@ static void upload_task(void *arg)
             sos_feedback_update(SOS_FB_FAILED, evt.event_id,
                                 "reason=upload_failed");
             ESP_LOGE(TAG, "upload failed after %d retries", retry);
+        }
 
-/* ----- 公共接口 ----- */
+        ESP_LOGI(TAG, "upload task cycle complete");
+    }
+
+    vTaskDelete(NULL);
+}
+
+/* ----- Public interface ----- */
 
 esp_err_t sos_event_init(void)
 {
@@ -401,38 +435,4 @@ const char *sos_state_str(sos_state_t state)
         case SOS_STATE_TIMEOUT:      return "timeout";
         default:                     return "unknown";
     }
-}
-        }
-
-        ESP_LOGI(TAG, "upload task cycle complete");
-    }
-
-    vTaskDelete(NULL);
-}
-    }
-
-    cJSON *root = cJSON_Parse(response);
-    free(response);
-    if (!root) return ESP_FAIL;
-
-    cJSON *code = cJSON_GetObjectItem(root, "code");
-    cJSON *data = cJSON_GetObjectItem(root, "data");
-
-    if (!cJSON_IsNumber(code) || code->valueint != 0 || !data) {
-        cJSON_Delete(root);
-        return ESP_FAIL;
-    }
-
-    cJSON *status = cJSON_GetObjectItem(data, "status");
-    if (cJSON_IsString(status)) {
-        const char *st = status->valuestring;
-        if (strcmp(st, "acknowledged") == 0) {
-            out_updated->state = SOS_STATE_ACKNOWLEDGED;
-        } else if (strcmp(st, "cancelled") == 0) {
-            out_updated->state = SOS_STATE_CANCELLED;
-        }
-    }
-
-    cJSON_Delete(root);
-    return ESP_OK;
 }

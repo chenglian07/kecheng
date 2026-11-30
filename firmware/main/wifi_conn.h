@@ -22,4 +22,10 @@ void wifi_disconnect(void);
  */
 bool wifi_is_connected(void);
 
+/**
+ * @brief 获取当前 IP 地址字符串
+ * @return IP 地址字符串（如 "10.1.41.100"），未连接时返回空字符串
+ */
+const char* wifi_get_ip(void);
+
 #endif

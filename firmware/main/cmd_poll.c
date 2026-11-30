@@ -3,6 +3,8 @@
 #include "http_post.h"
 #include "qma7981.h"
 #include "sos_event.h"
+#include "camera_module.h"
+#include "cloud_client.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -134,21 +136,65 @@ static void handle_command(cJSON *cmd)
 
     /* --- 设置周期上报 --- */
     } else if (strcmp(command_type, "set_reporting") == 0) {
+        bool want_enable = true;  /* 默认恢复 */
+
         if (cJSON_IsString(params_item)) {
             const char *params_str = params_item->valuestring;
+
+            /* 尝试 JSON 格式: {"enabled": true/false} */
             cJSON *params = cJSON_Parse(params_str);
             if (params) {
                 cJSON *enabled = cJSON_GetObjectItem(params, "enabled");
                 if (cJSON_IsBool(enabled)) {
-                    s_reporting_paused = !cJSON_IsTrue(enabled);
-                    ESP_LOGI(TAG, "periodic reporting %s",
-                             s_reporting_paused ? "PAUSED" : "RESUMED");
+                    want_enable = cJSON_IsTrue(enabled);
                 }
                 cJSON_Delete(params);
             }
+            /* 兼容 llm_agent.py 的 "on" / "off" 纯字符串格式 */
+            else if (strcmp(params_str, "off") == 0) {
+                want_enable = false;
+            } else if (strcmp(params_str, "on") == 0) {
+                want_enable = true;
+            }
         }
+
+        /* 更新本地标志 */
+        s_reporting_paused = !want_enable;
+        /* 联动 cloud_task 的 HTTP 上传开关 */
+        cloud_client_set_reporting(want_enable);
+
         // 标记命令完成
         send_command_ack(request_id, "completed");
+
+    /* --- Week 7: 按需拍照（Web 指令下发） --- */
+    } else if (strcmp(command_type, "take_photo") == 0) {
+        // 1. 回执 received
+        send_command_ack(request_id, "received");
+        ESP_LOGI(TAG, "take_photo command received, capturing...");
+
+        // 2. 抓拍
+        uint8_t *jpeg_buf = NULL;
+        size_t jpeg_len = 0;
+        esp_err_t cap_ret = camera_module_capture(&jpeg_buf, &jpeg_len);
+        if (cap_ret != ESP_OK) {
+            ESP_LOGE(TAG, "take_photo capture failed: %s", esp_err_to_name(cap_ret));
+            send_command_ack(request_id, "failed");
+            return;
+        }
+
+        // 3. 上传公网（Base64）
+        double ts_device = (double)esp_timer_get_time() / 1.0e6;
+        esp_err_t up_ret = cloud_client_upload_image(jpeg_buf, jpeg_len, ts_device);
+        free(jpeg_buf);
+
+        // 4. 更新命令状态
+        if (up_ret == ESP_OK) {
+            ESP_LOGI(TAG, "take_photo uploaded OK, request_id=%s", request_id);
+            send_command_ack(request_id, "completed");
+        } else {
+            ESP_LOGW(TAG, "take_photo upload failed: %s", esp_err_to_name(up_ret));
+            send_command_ack(request_id, "failed");
+        }
 
     /* --- Week 3: SOS 回应 --- */
     } else if (strcmp(command_type, "sos_response") == 0) {
@@ -268,7 +314,7 @@ void cmd_poll_start(void)
     BaseType_t ret = xTaskCreate(
         poll_task,
         "cmd_poll",
-        4096,   /* 栈大小 4KB */
+        8192,   /* 栈大小 8KB (拍照上传需要较大栈) */
         NULL,
         1,      /* 低优先级 */
         NULL

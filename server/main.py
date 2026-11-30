@@ -14,6 +14,10 @@
 import os
 import sys
 from time import time
+import ssl as _ssl
+import json as _json
+import urllib.request as _urllib
+import urllib.error as _urlerr
 
 # 确保可以 import database.py
 sys.path.insert(0, os.path.dirname(__file__))
@@ -21,6 +25,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from fastapi import FastAPI, Query, HTTPException, Request, UploadFile, File
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from database import (
@@ -30,17 +35,122 @@ from database import (
     # Week 3: 求助事件
     insert_help_event, get_help_event, update_help_event_status,
     query_help_events, expire_help_events,
+    # Week 7: 图片
+    insert_image_record, get_latest_image, update_image_status,
 )
+import uuid as _uuid
 
 # Week 4: LLM Agent
 from llm_agent import chat as llm_chat
 
+# Week 8: Vision Agent
+from vision_agent import analyze_image as vision_analyze
+
 app = FastAPI(title="KECHENG Sensor API", version="0.2.0")
+
+# CORS: 允许局域网内任意来源访问（同学项目使用 Flask-CORS，这里对等配置）
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # Web 静态文件
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 if os.path.isdir(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+# Week 7: 图片上传目录
+uploads_dir = os.path.join(static_dir, "uploads")
+os.makedirs(uploads_dir, exist_ok=True)
+
+
+# ---------- 课程公网数据服务代理 ----------
+# 浏览器无法直接 fetch https://123.58.43.162:8443（自签名证书 + 无 CORS 头），
+# 因此由本服务端代取公网数据，前端同源请求 /api/cloud/data 即可。
+CLOUD_BASE_URL = os.environ.get("CLOUD_BASE_URL", "https://123.58.43.162:8443")
+CLOUD_USERNAME = os.environ.get("CLOUD_USERNAME", "hele")
+CLOUD_PASSWORD = os.environ.get("CLOUD_PASSWORD", "SZTN7ZDMtuALBD36SQ")
+
+_cloud_token = None
+
+# ---------- 绕过系统代理 ----------
+# 电脑上开代理软件时，urllib 会读取系统 HTTP_PROXY/HTTPS_PROXY 环境变量，
+# 导致请求公网服务器被代理拦截或 SSL 握手失败。这里强制清空。
+_PROXY_HANDLER = _urllib.ProxyHandler({})
+_DIRECT_OPENER = _urllib.build_opener(
+    _urllib.HTTPSHandler(context=_ssl._create_unverified_context()),
+    _PROXY_HANDLER,
+)
+
+
+def _direct_open(req, timeout=3):
+    """用直连 opener 发起请求（绕过系统代理 + 跳过 SSL 校验）
+    超时 3 秒：公网服务不可达时快速失败，不阻塞前端数据刷新。"""
+    return _DIRECT_OPENER.open(req, timeout=timeout)
+
+
+def _cloud_ssl_ctx():
+    """公网服务使用自签名证书，创建跳过校验的 SSL 上下文"""
+    ctx = _ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE
+    return ctx
+
+
+def _cloud_login():
+    """登录公网服务，获取并缓存 token（30 天有效）"""
+    global _cloud_token
+    req = _urllib.Request(
+        f"{CLOUD_BASE_URL}/api/login",
+        data=_json.dumps({"username": CLOUD_USERNAME, "password": CLOUD_PASSWORD}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with _direct_open(req, timeout=20) as r:
+        body = _json.loads(r.read().decode())
+    _cloud_token = body.get("token")
+    return _cloud_token
+
+
+def _cloud_fetch(path):
+    """带 token 从公网服务 GET 数据，token 失效时自动重登一次。
+    网络/代理故障时返回 None，绝不向上抛异常。"""
+    global _cloud_token
+    if not _cloud_token:
+        try:
+            _cloud_login()
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            print(f"[WARNING] 公网不可达 — login 失败: {e}")
+            return None
+
+    def _do(token):
+        req = _urllib.Request(
+            f"{CLOUD_BASE_URL}{path}",
+            headers={"Authorization": f"Bearer {token}"},
+            method="GET",
+        )
+        with _direct_open(req, timeout=20) as r:
+            return _json.loads(r.read().decode())
+
+    try:
+        return _do(_cloud_token)
+    except _urlerr.HTTPError as e:
+        if e.code in (401, 403):
+            try:
+                _cloud_login()
+            except Exception as e2:
+                print(f"[WARNING] 公网不可达 — token 重登失败: {e2}")
+                return None
+            return _do(_cloud_token)
+        print(f"[WARNING] 公网不可达 — HTTPError {e.code}: {e.reason}")
+        return None
+    except Exception as e:
+        print(f"[WARNING] 公网不可达 — {type(e).__name__}: {e}")
+        return None
 
 
 # ---------- Pydantic models ----------
@@ -101,6 +211,17 @@ def on_startup():
     init_db()
 
 
+# ---------- Ping / 连通性预检 API ----------
+
+@app.get("/ping")
+def ping():
+    """
+    轻量级连通性检测端点
+    ESP32 固件在启动时会 GET 此地址，用于确认 HTTP 服务可达。
+    """
+    return {"code": 0, "msg": "pong", "server_time": time()}
+
+
 # ---------- Server time API ----------
 
 @app.get("/api/server_time")
@@ -119,6 +240,7 @@ async def ingest_imu_compat(request: Request):
     Week 2 JSON: device_id, ts_device, ax, ay, az, raw, ...  (与 /api/ingest 相同)
     """
     body = await request.json()
+    print(f"[IMU] raw body keys: {list(body.keys())}")
 
     # 检测 Week 1 旧格式（含 ax_mg 字段）
     if "ax_mg" in body:
@@ -148,6 +270,7 @@ async def ingest_imu_compat(request: Request):
 @app.post("/api/ingest")
 def ingest_data(payload: SensorPayload):
     """接收传感器数据并存入数据库"""
+    print(f"[INGEST] device={payload.device_id} ax={payload.ax:.4f} ay={payload.ay:.4f} az={payload.az:.4f} ts={payload.ts_device:.3f}")
     raw = payload.raw if payload.raw else [0, 0, 0]
     row_id = insert_sensor_record(
         device_id=payload.device_id,
@@ -181,6 +304,35 @@ def get_data(
     """查询最近的传感器数据"""
     records = query_recent(device_id, limit)
     return {"code": 0, "data": records}
+
+
+@app.get("/api/cloud/data")
+def cloud_data(limit: int = Query(default=50, le=100)):
+    """
+    代理公网数据服务 GET /api/data（服务端带 token）
+    
+    公网返回格式: {"owner":"hele","count":N,"next_before":...,"items":[...]}
+    每个 item: {"id":N,"channel":"...","payload":{...},"created_at":<毫秒时间戳>}
+    
+    前端同源请求 /api/cloud/data，规避浏览器 CORS 与自签名证书限制。
+    公网不可达时返回空列表，绝不让后端崩溃。
+    """
+    body = _cloud_fetch(f"/api/data?limit={limit}")
+    if body is None:
+        # 公网不可达 / 代理问题 / 超时 —— 返回空数据，前端双源会 fallback 到本地
+        return {
+            "code": 0,
+            "owner": None,
+            "data": [],
+            "server_time": time(),
+            "cloud_unreachable": True,
+        }
+    return {
+        "code": 0,
+        "owner": body.get("owner"),
+        "data": body.get("items", []),
+        "server_time": time(),
+    }
 
 
 # ---------- Remote command API (Week 2) ----------
@@ -218,9 +370,9 @@ def poll_pending_commands(device_id: str):
     return {"code": 0, "data": commands, "server_time": time()}
 
 
-@app.put("/api/commands/{request_id}")
+@app.api_route("/api/commands/{request_id}", methods=["PUT", "POST"])
 def update_command(request_id: str, payload: UpdateCommandPayload):
-    """设备更新命令状态"""
+    """设备更新命令状态（同时接受 PUT/POST，兼容固件 http_post_json）"""
     valid_statuses = {"received", "completed", "failed", "timeout"}
     if payload.status not in valid_statuses:
         raise HTTPException(
@@ -415,6 +567,175 @@ def poll_help_event_response(device_id: str):
                 "cancelled_at": evt.get("cancelled_at"),
             })
     return {"code": 0, "data": pending, "server_time": time()}
+
+
+# ---------- Week 7: 图片采集 API ----------
+
+@app.post("/api/images")
+async def upload_image(
+    device_id: str = "web-browser",
+    request_id: str | None = None,
+    file: UploadFile = File(...),
+):
+    """
+    接收前端/板端上传的图片文件，保存到本地并记录数据库。
+    
+    Week 7 第一步：前端浏览器抓拍模拟上传。
+    第二步：ESP32-S3-EYE 真实板端上传（接口兼容，无需改动）。
+
+    curl 测试:
+    curl -X POST "http://localhost:8000/api/images?device_id=web-browser&request_id=test-123" \
+      -F "file=@test.jpg;type=image/jpeg"
+    """
+    import shutil
+    from datetime import datetime as _dt
+
+    # 读取上传内容
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="图片文件为空")
+
+    # 生成唯一文件名: 时间戳_uuid.ext
+    ext = ".jpg"
+    ct = file.content_type or ""
+    if "png" in ct:
+        ext = ".png"
+    elif "webp" in ct:
+        ext = ".webp"
+    elif "bmp" in ct:
+        ext = ".bmp"
+    ts_str = _dt.now().strftime("%Y%m%d_%H%M%S")
+    short_id = _uuid.uuid4().hex[:8]
+    filename = f"{ts_str}_{short_id}{ext}"
+    filepath = os.path.join(uploads_dir, filename)
+
+    # 保存文件
+    with open(filepath, "wb") as f:
+        f.write(content)
+
+    # 记录数据库（相对 URL 供前端访问）
+    relative_url = f"/static/uploads/{filename}"
+    record = insert_image_record(
+        device_id=device_id,
+        request_id=request_id,
+        file_path=relative_url,
+        status="success",
+    )
+
+    return {
+        "code": 0,
+        "message": "图片上传成功",
+        "data": {
+            "image_id": record.get("image_id", ""),
+            "device_id": record.get("device_id", ""),
+            "request_id": record.get("request_id"),
+            "created_at": record.get("created_at", ""),
+            "file_path": relative_url,
+            "status": record.get("status", "success"),
+        },
+    }
+
+
+@app.get("/api/images/latest")
+def get_latest_image_api(
+    device_id: str | None = Query(None),
+):
+    """
+    获取最近一次成功采集的图片记录。
+    
+    curl 测试:
+    curl http://localhost:8000/api/images/latest
+    """
+    record = get_latest_image(device_id=device_id, status="success")
+    if not record:
+        return {"code": 0, "data": None, "message": "暂无图片记录"}
+    return {"code": 0, "data": record}
+
+
+@app.post("/api/images/{image_id}/analyze")
+def analyze_image_api(image_id: str):
+    """
+    Week 8: 对指定图片进行视觉推理分析。
+
+    调用视觉大模型判断画面质量：可用 / 遮挡 / 过暗 / 过曝 / 模糊。
+    返回结构化结果：label, score, reasoning。
+
+    curl 测试:
+    curl -X POST "http://localhost:8000/api/images/{image_id}/analyze"
+    """
+    # 查询图片记录
+    conn = None
+    try:
+        from database import get_connection
+        conn = get_connection()
+        row = conn.execute(
+            "SELECT * FROM images WHERE image_id = ?", (image_id,)
+        ).fetchone()
+        if not row:
+            return JSONResponse(
+                status_code=404,
+                content={"code": 1, "message": f"图片记录不存在: {image_id}"},
+            )
+        record = dict(row)
+    finally:
+        if conn:
+            conn.close()
+
+    file_path = record.get("file_path", "")
+    if not file_path:
+        return JSONResponse(
+            status_code=400,
+            content={"code": 1, "message": "图片记录缺少 file_path"},
+        )
+
+    # 调用视觉模型分析
+    result = vision_analyze(file_path)
+
+    if not result.get("success"):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "code": 1,
+                "message": result.get("error", "分析失败"),
+                "data": None,
+            },
+        )
+
+    return {
+        "code": 0,
+        "message": "分析完成",
+        "data": {
+            "image_id": image_id,
+            "label": result.get("label"),
+            "score": result.get("score"),
+            "reasoning": result.get("reasoning"),
+        },
+    }
+
+
+@app.post("/api/images/request")
+def request_image_capture(
+    device_id: str = "web-browser",
+):
+    """
+    下发拍照请求，生成并返回一个 request_id。
+    
+    目前先仅返回 request_id，供前端追踪。
+    后续接入 ESP32 时，此接口将向板端下发真实拍照命令。
+    
+    curl 测试:
+    curl -X POST "http://localhost:8000/api/images/request?device_id=web-browser"
+    """
+    request_id = str(_uuid.uuid4())
+    return {
+        "code": 0,
+        "message": "拍照请求已下发",
+        "data": {
+            "request_id": request_id,
+            "device_id": device_id,
+            "status": "capturing",
+        },
+    }
 
 
 # ---------- Week 4/6: 自然语言聊天 API ----------

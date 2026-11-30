@@ -1,0 +1,15 @@
+# ESP32-S3-EYE 8MB Flash 自定义分区表
+# 目的：将 factory 分区从默认的 1MB 扩大到 6MB，拆除"分区炸弹"
+# （此前 app 二进制已达 ~1.01MB，默认 1MB 分区仅剩 1% 空闲）
+#
+# 8MB Flash = 0x800000
+#   bootloader : 0x0000 ~ 0x8000   (32KB, 由 IDF 预留)
+#   partition  : 0x8000            (本表, 0x1000)
+#   nvs        : 0x9000, 24KB      (0x6000)
+#   phy_init   : 0xf000, 4KB       (0x1000)
+#   factory    : 0x10000, 6MB      (0x600000)  -> 结束于 0x610000，剩余 ~2MB 空闲
+#
+# Name,   Type, SubType, Offset,  Size,    Flags
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 6M,

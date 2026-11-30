@@ -96,6 +96,9 @@ def init_db():
         ON help_events(event_id)
     """)
 
+    # Week 7: 图片表
+    init_images_table(conn)
+
     conn.commit()
     conn.close()
 
@@ -136,14 +139,14 @@ def query_recent(device_id: str | None = None, limit: int = 20) -> list[dict]:
         rows = conn.execute(
             """SELECT * FROM sensor_data
                WHERE device_id = ?
-               ORDER BY ts_device DESC
+               ORDER BY id DESC
                LIMIT ?""",
             (device_id, limit),
         ).fetchall()
     else:
         rows = conn.execute(
             """SELECT * FROM sensor_data
-               ORDER BY ts_device DESC
+               ORDER BY id DESC
                LIMIT ?""",
             (limit,),
         ).fetchall()
@@ -433,6 +436,91 @@ def query_help_events(
         ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+# ========== Images (Week 7) ==========
+
+
+def init_images_table(conn: sqlite3.Connection):
+    """创建 images 表（由 init_db 调用）"""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS images (
+            image_id    TEXT PRIMARY KEY,
+            device_id   TEXT NOT NULL,
+            request_id  TEXT,
+            created_at  TEXT NOT NULL,
+            file_path   TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'capturing'
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_img_device_status
+        ON images(device_id, status)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_img_request_id
+        ON images(request_id)
+    """)
+
+
+def insert_image_record(
+    device_id: str,
+    request_id: str | None,
+    file_path: str,
+    status: str = "success",
+) -> dict:
+    """插入一条图片记录，返回完整记录"""
+    image_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        """INSERT INTO images
+           (image_id, device_id, request_id, created_at, file_path, status)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (image_id, device_id, request_id, now, file_path, status),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM images WHERE image_id = ?", (image_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def get_latest_image(device_id: str | None = None, status: str = "success") -> dict | None:
+    """获取最近一次指定状态的图片记录"""
+    conn = get_connection()
+    if device_id:
+        row = conn.execute(
+            """SELECT * FROM images
+               WHERE device_id = ? AND status = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (device_id, status),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """SELECT * FROM images
+               WHERE status = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (status,),
+        ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def update_image_status(image_id: str, status: str) -> dict | None:
+    """更新图片状态"""
+    conn = get_connection()
+    conn.execute(
+        "UPDATE images SET status = ? WHERE image_id = ?",
+        (status, image_id),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM images WHERE image_id = ?", (image_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def expire_help_events(max_age_sec: int = 120):

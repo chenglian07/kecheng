@@ -99,7 +99,7 @@ esp_err_t sos_button_init(sos_button_cb_t cb)
     BaseType_t xret = xTaskCreate(
         button_task,
         "sos_btn",
-        2048,       /* 栈大小 */
+        8192,       /* 栈大小（回调中会执行拍照+HTTP上传，需要较大栈） */
         NULL,
         3,          /* 中优先级（高于 cmd_poll 的 1） */
         NULL

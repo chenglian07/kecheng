@@ -1,0 +1,282 @@
+"""
+Week 8: 视觉推理与反馈 — Vision Agent 模块
+
+功能：
+  - 基于 OpenAI SDK（兼容 GPT-4o / 通义千问 VL 等视觉大模型）
+  - 接收图片文件路径，调用视觉大模型进行画面质量分析
+  - 保底任务：判断画面是否可用（可用 / 遮挡 / 过暗 / 模糊）
+  - 返回结构化结果：label, score, reasoning
+
+环境变量：
+  OPENAI_API_KEY   — 必填（复用 llm_agent 的配置）
+  OPENAI_BASE_URL  — 可选（复用 llm_agent 的配置）
+  VISION_MODEL     — 可选，视觉模型名（默认 gpt-4o）
+
+防呆设计：
+  - Prompt 明确禁止模型输出精确地理位置或人身安全判断
+  - 标签仅限画面状态类别，不映射到具体位置
+  - 分数仅为模型置信度，不代表"正确率"
+"""
+
+import base64
+import json
+import os
+import sys
+
+from openai import OpenAI
+
+# 确保可以 import database
+sys.path.insert(0, os.path.dirname(__file__))
+
+
+# ---------------------------------------------------------------------------
+# 初始化 OpenAI 客户端（复用 llm_agent 的环境变量）
+# ---------------------------------------------------------------------------
+
+def _get_client() -> OpenAI:
+    """构建 OpenAI 客户端"""
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    base_url = os.environ.get("OPENAI_BASE_URL")
+    if not api_key:
+        raise RuntimeError(
+            "未设置 OPENAI_API_KEY 环境变量。"
+            "请在 PowerShell 中执行: $env:OPENAI_API_KEY='sk-xxx'"
+        )
+    kwargs = {"api_key": api_key}
+    if base_url:
+        kwargs["base_url"] = base_url
+    return OpenAI(**kwargs)
+
+
+def _get_vision_model() -> str:
+    """获取视觉模型名称"""
+    return os.environ.get("VISION_MODEL", "gpt-4o")
+
+
+# ---------------------------------------------------------------------------
+# 画面分析 Prompt（含防呆设计）
+# ---------------------------------------------------------------------------
+
+VISION_SYSTEM_PROMPT = """\
+你是一个画面质量分析助手。你的任务是评估 ESP32-S3-EYE 摄像头采集的图像质量。
+
+## 你的职责
+分析图片并判断画面状态，输出结构化 JSON 结果。
+
+## 画面状态类别（仅限以下标签）
+- **可用**：画面清晰、亮度正常、无明显遮挡，可用于后续处理
+- **遮挡**：镜头被物体部分或完全遮挡（如手指、布料、墙壁等）
+- **过暗**：画面整体过暗，无法看清内容
+- **过曝**：画面整体过亮/泛白，细节丢失
+- **模糊**：画面模糊不清，对焦失败或运动模糊
+
+## 严格禁止
+1. **禁止**识别或推测图片中的具体地理位置、房间名称、建筑物名称
+2. **禁止**判断图片是否涉及人身安全、隐私泄露等安全相关问题
+3. **禁止**识别图片中的人物身份或具体物体品牌
+4. 你只评估"画面质量"，不评估"画面内容"
+
+## 输出格式
+必须输出严格的 JSON，不要包含任何其他文字：
+{
+  "label": "可用|遮挡|过暗|过曝|模糊",
+  "score": 0.0~1.0,
+  "reasoning": "简短的分析理由（30字以内）"
+}
+
+## 分数说明
+- score 表示你对该标签的**置信度**（不是正确率）
+- 1.0 = 非常确定是该状态
+- 0.5 = 不太确定，可能是其他状态
+- 低于 0.6 表示模型不确定
+
+## 示例
+输入：一张清晰的桌面照片
+输出：{"label": "可用", "score": 0.95, "reasoning": "画面清晰，亮度正常，无遮挡"}
+
+输入：一张全黑的图片
+输出：{"label": "过暗", "score": 0.98, "reasoning": "画面几乎全黑，无法辨认任何内容"}
+
+输入：一张被手指 partially 遮挡的图片
+输出：{"label": "遮挡", "score": 0.85, "reasoning": "画面左下方被不透明物体遮挡约30%"}
+"""
+
+
+# ---------------------------------------------------------------------------
+# 核心分析函数
+# ---------------------------------------------------------------------------
+
+def analyze_image(image_path: str) -> dict:
+    """
+    分析图片质量，返回结构化结果。
+
+    参数:
+        image_path: 图片的相对 URL 路径（如 /static/uploads/xxx.jpg）
+                    或绝对文件路径
+
+    返回:
+        {
+            "label": "可用|遮挡|过暗|过曝|模糊",
+            "score": 0.0~1.0,
+            "reasoning": "分析理由",
+            "success": True/False,
+            "error": "错误信息（仅失败时）"
+        }
+    """
+    # 将 URL 路径转换为绝对文件路径
+    if image_path.startswith("/static/"):
+        # 从 URL 路径提取文件名
+        filename = os.path.basename(image_path)
+        uploads_dir = os.path.join(
+            os.path.dirname(__file__), "static", "uploads"
+        )
+        abs_path = os.path.join(uploads_dir, filename)
+    elif os.path.isabs(image_path):
+        abs_path = image_path
+    else:
+        abs_path = image_path
+
+    # 检查文件是否存在
+    if not os.path.exists(abs_path):
+        return {
+            "success": False,
+            "error": f"图片文件不存在: {abs_path}",
+            "label": None,
+            "score": 0.0,
+            "reasoning": None,
+        }
+
+    # 读取图片并编码为 base64
+    try:
+        with open(abs_path, "rb") as f:
+            image_data = base64.standard_b64encode(f.read()).decode("utf-8")
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"读取图片失败: {e}",
+            "label": None,
+            "score": 0.0,
+            "reasoning": None,
+        }
+
+    # 推断 MIME 类型
+    ext = os.path.splitext(abs_path)[1].lower()
+    mime_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+    }
+    mime_type = mime_map.get(ext, "image/jpeg")
+
+    # 调用视觉大模型
+    try:
+        client = _get_client()
+        model = _get_vision_model()
+
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": VISION_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "请分析这张 ESP32-S3-EYE 摄像头采集的图片的画面质量。",
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:{mime_type};base64,{image_data}",
+                            },
+                        },
+                    ],
+                },
+            ],
+            max_tokens=300,
+        )
+
+        content = response.choices[0].message.content or ""
+
+        # 尝试解析 JSON
+        result = _parse_vision_response(content)
+        result["success"] = True
+        return result
+
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"视觉模型调用失败: {e}",
+            "label": None,
+            "score": 0.0,
+            "reasoning": None,
+        }
+
+
+def _parse_vision_response(content: str) -> dict:
+    """
+    解析视觉模型的输出，提取 JSON。
+    如果解析失败，返回默认值。
+    """
+    # 尝试直接解析
+    try:
+        data = json.loads(content)
+        return _validate_result(data)
+    except json.JSONDecodeError:
+        pass
+
+    # 尝试从 markdown 代码块中提取
+    import re
+    json_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL)
+    if json_match:
+        try:
+            data = json.loads(json_match.group(1))
+            return _validate_result(data)
+        except json.JSONDecodeError:
+            pass
+
+    # 尝试找到第一个 { 和最后一个 }
+    start = content.find("{")
+    end = content.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        try:
+            data = json.loads(content[start : end + 1])
+            return _validate_result(data)
+        except json.JSONDecodeError:
+            pass
+
+    # 解析失败，返回默认
+    return {
+        "success": True,
+        "label": "可用",
+        "score": 0.5,
+        "reasoning": f"模型输出解析失败，返回默认值。原始输出: {content[:100]}...",
+    }
+
+
+def _validate_result(data: dict) -> dict:
+    """验证并规范化分析结果"""
+    valid_labels = {"可用", "遮挡", "过暗", "过曝", "模糊"}
+
+    label = data.get("label", "可用")
+    if label not in valid_labels:
+        label = "可用"  # 默认兜底
+
+    score = data.get("score", 0.5)
+    try:
+        score = float(score)
+        score = max(0.0, min(1.0, score))  # 限制在 0-1 范围
+    except (ValueError, TypeError):
+        score = 0.5
+
+    reasoning = data.get("reasoning", "")
+    if not isinstance(reasoning, str):
+        reasoning = str(reasoning)
+
+    return {
+        "label": label,
+        "score": score,
+        "reasoning": reasoning[:200],  # 限制长度
+    }

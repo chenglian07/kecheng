@@ -395,7 +395,11 @@ setInterval(checkStale, 5000);
 
 // ============ 第二周：远程采集指令 ============
 
-const DEVICE_ID = 'my-esp32';
+// 从下拉框动态获取设备 ID，不再硬编码
+function getCurrentDeviceId() {
+    const select = document.getElementById('deviceSelect');
+    return select ? select.value : 'g02-s20251040108-esp32s3eye';
+}
 const TASK_POLL_INTERVAL = 300;
 const TASK_TIMEOUT_SEC = 15;
 

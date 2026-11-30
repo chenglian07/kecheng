@@ -107,6 +107,23 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "take_photo",
+            "description": (
+                "向设备下发拍照指令，采集一张环境图像。"
+                "当用户说'拍张照片'、'看看环境'、'帮我照相'、'拍个照'、"
+                "'看看周围'、'照一下'、'capture photo'等时调用此工具。"
+                "注意：你必须告诉用户'已下发拍照指令，请稍后查看图像面板'。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "stop_reporting",
             "description": (
                 "向开发板下发 set_reporting 命令，暂停持续上报数据。"
@@ -232,12 +249,31 @@ def _tool_stop_reporting() -> dict:
     }
 
 
+def _tool_take_photo() -> dict:
+    """工具 E：下发拍照请求"""
+    import uuid
+    request_id = str(uuid.uuid4())
+    device_id = _get_active_device()
+    return {
+        "success": True,
+        "request_id": request_id,
+        "device_id": device_id,
+        "status": "capturing",
+        "message": (
+            f"已向设备 {device_id} 下发拍照指令 "
+            f"(request_id={request_id[:8]}…)。"
+            "请稍后查看图像面板获取采集的环境照片。"
+        ),
+    }
+
+
 # 工具名 → 执行函数映射
 _TOOL_DISPATCH = {
     "get_latest_data": _tool_get_latest_data,
     "request_new_collection": _tool_request_new_collection,
     "start_reporting": _tool_start_reporting,
     "stop_reporting": _tool_stop_reporting,
+    "take_photo": _tool_take_photo,
 }
 
 
@@ -261,7 +297,11 @@ SYSTEM_PROMPT = """\
 4. **停止持续上报**：当用户说"停止采集"、"暂停上报"、"别发了"、"停止上报"、"暂停采集"、"关闭上报"时，
    调用 `stop_reporting` 工具下发暂停上报命令。
    你必须告诉用户"已下发暂停指令，设备将在几秒内生效"。
-5. **闲聊与解释**：如果用户的问题与上述四种操作无关（如闲聊、问传感器原理等），
+5. **拍照采集**：当用户说"拍张照片"、"看看环境"、"帮我照相"、"拍个照"、"看看周围"时，
+   调用 `take_photo` 工具下发拍照指令。
+   你必须告诉用户"已下发拍照指令，请稍后查看图像面板"。
+   注意：大模型只看文字，不直接处理图片内容。
+6. **闲聊与解释**：如果用户的问题与上述五种操作无关（如闲聊、问传感器原理等），
    直接回答，不要调用任何工具。
 
 ## 意图判断规则
@@ -269,6 +309,7 @@ SYSTEM_PROMPT = """\
 - "重新采集"、"测一下" → request_new_collection
 - "开始"、"开启"、"恢复"、"启动" + "采集/上报/数据" → start_reporting
 - "停止"、"暂停"、"关闭"、"别发" + "采集/上报/数据" → stop_reporting
+- "拍照"、"照相"、"看看环境"、"拍一张" → take_photo
 - 其他 → 直接回复，不调用工具
 
 ## 澄清规则（Week 6）
@@ -278,6 +319,7 @@ SYSTEM_PROMPT = """\
   1. 查看已有的最新数据（对应 get_latest_data）
   2. 让设备重新采集一次新数据（对应 request_new_collection）
   3. 开始/停止持续上报数据（对应 start_reporting / stop_reporting）
+  4. 拍照采集环境图像（对应 take_photo）
 - 示例澄清回复："请问您是想查看现有的最新数据，还是想让设备重新采集一次新数据呢？"
 
 ## 回答规范

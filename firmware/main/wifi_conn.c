@@ -12,6 +12,7 @@ static const char *TAG = "wifi";
 
 static EventGroupHandle_t s_wifi_event_group;
 static bool s_connected = false;
+static char s_ip_str[16] = {0};
 
 #define WIFI_CONNECTED_BIT  BIT0
 #define WIFI_FAIL_BIT       BIT1
@@ -33,8 +34,15 @@ static void event_handler(void *arg, esp_event_base_t event_base,
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        ESP_LOGI(TAG, "got ip: " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "========================================");
+        ESP_LOGI(TAG, "  WiFi 连接成功！网络信息：");
+        ESP_LOGI(TAG, "  IP      : " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "  Netmask : " IPSTR, IP2STR(&event->ip_info.netmask));
+        ESP_LOGI(TAG, "  Gateway : " IPSTR, IP2STR(&event->ip_info.gw));
+        ESP_LOGI(TAG, "========================================");
+        snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&event->ip_info.ip));
         s_retry_count = 0;
+        s_connected = true;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
 }
@@ -102,4 +110,9 @@ void wifi_disconnect(void)
 bool wifi_is_connected(void)
 {
     return s_connected;
+}
+
+const char* wifi_get_ip(void)
+{
+    return s_ip_str;
 }

@@ -18,6 +18,8 @@
 #define DEVICE_ID           "g02-s20251040108-esp32s3eye"
 
 // 服务器地址（第 2 周开始使用）
-#define SERVER_BASE_URL     "http://10.1.41.154:8000"
+#define SERVER_BASE_URL     "http://YOUR_LOCAL_IP:8000"
+
+/* 公网数据服务已弃用（2026-11-13），所有上传统一走本地服务器 */
 
 #endif // SECRETS_TEMPLATE_H

@@ -15,6 +15,18 @@ extern "C" {
 #define QMA7981_I2C_FREQ_HZ    400000
 #define QMA7981_ADDR           0x12          /* 7-bit I2C 地址 */
 
+/*
+ * SCCB I2C 端口号 — 必须与 sdkconfig 中摄像头 SCCB 使用的端口一致！
+ *
+ * sdkconfig 中的配置：
+ *   CONFIG_SCCB_HARDWARE_I2C_PORT0=y → 填 0
+ *   CONFIG_SCCB_HARDWARE_I2C_PORT1=y → 填 1
+ *
+ * 当前项目配置为 PORT1，因此这里设为 1。
+ * 若修改了 menuconfig 中的 SCCB 端口，此处也需同步修改。
+ */
+#define QMA7981_SCCB_I2C_PORT  1
+
 /* 寄存器地址 */
 #define QMA7981_REG_CHIP_ID    0x00          /* Chip ID                     */
 #define QMA7981_REG_ACC_X_LSB  0x01          /* X 加速度 LSB                */
@@ -45,9 +57,16 @@ typedef struct {
 } qma7981_accel_t;
 
 /**
- * @brief 初始化 QMA7981（创建 I2C 总线 + 添加设备 + 设为 Active 模式）
+ * @brief 初始化 QMA7981（共享摄像头 SCCB I2C 总线）
+ *
+ * 不创建新的 I2C 总线，而是通过 i2c_master_get_bus_handle() 获取
+ * esp32-camera 组件已创建的 SCCB 总线句柄，然后将 QMA7981 设备
+ * 挂载到该总线上。
+ *
+ * 前提条件：esp_camera_init() 必须在本函数之前成功调用。
  *
  * @return ESP_OK 成功
+ * @return ESP_ERR_NOT_FOUND 找不到对应端口的 I2C 总线（摄像头未初始化）
  */
 esp_err_t qma7981_init(void);
 

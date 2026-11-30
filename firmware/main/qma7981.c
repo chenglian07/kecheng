@@ -1,3 +1,18 @@
+/**
+ * @file qma7981.c
+ * @brief QMA7981 加速度计驱动 — I2C 总线共享方案
+ *
+ * 【I2C 共享核心思路】
+ * OV2640 摄像头的 SCCB 接口和 QMA7981 共用 GPIO4(SDA) / GPIO5(SCL)。
+ * esp32-camera 组件在初始化时已经通过 sccb-ng.c 创建了 I2C master bus
+ * （端口号由 sdkconfig 中的 CONFIG_SCCB_HARDWARE_I2C_PORTx 决定）。
+ *
+ * 因此 QMA7981 禁止再调用 i2c_new_master_bus() 创建新总线（会导致
+ * GPIO 冲突），而是通过 i2c_master_get_bus_handle() 获取摄像头已经
+ * 创建好的总线句柄，再调用 i2c_master_bus_add_device() 将 QMA7981
+ * 挂载到同一条总线上。
+ */
+
 #include <stdio.h>
 #include <string.h>
 #include "driver/i2c_master.h"
@@ -30,29 +45,48 @@ static esp_err_t qma7981_reg_write(uint8_t reg_addr, uint8_t data)
                                pdMS_TO_TICKS(100));
 }
 
-/* ---------- 初始化 ---------- */
+/* ---------- 初始化（共享摄像头 SCCB 总线） ---------- */
 
 esp_err_t qma7981_init(void)
 {
-    ESP_LOGI(TAG, "I2C master init (SDA=GPIO%d, SCL=GPIO%d, %d Hz)",
-             QMA7981_I2C_SDA, QMA7981_I2C_SCL, QMA7981_I2C_FREQ_HZ);
+    esp_err_t ret;
 
-    /* 1. 创建 I2C 主总线 */
-    i2c_master_bus_config_t bus_cfg = {
-        .i2c_port = -1,                         /* -1 = 自动分配 */
-        .sda_io_num = QMA7981_I2C_SDA,
-        .scl_io_num = QMA7981_I2C_SCL,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
-    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &s_bus_handle);
+    ESP_LOGI(TAG, "QMA7981 init: sharing SCCB I2C bus (port %d, addr=0x%02X)",
+             QMA7981_SCCB_I2C_PORT, QMA7981_ADDR);
+
+    /*
+     * 【关键步骤 1】获取摄像头已创建的 I2C 总线句柄
+     *
+     * esp32-camera 的 sccb-ng.c 在 esp_camera_init() 内部调用了
+     *   i2c_new_master_bus(.i2c_port = SCCB_I2C_PORT_DEFAULT, ...)
+     * 其中 SCCB_I2C_PORT_DEFAULT 由 sdkconfig 决定：
+     *   CONFIG_SCCB_HARDWARE_I2C_PORT1=y → port 1
+     *   CONFIG_SCCB_HARDWARE_I2C_PORT0=y → port 0
+     *
+     * i2c_master_get_bus_handle() 是 ESP-IDF v5.4+ 提供的 API，
+     * 能通过端口号获取已创建的 i2c_master_bus_handle_t。
+     *
+     * 注意：此函数必须在 esp_camera_init() 成功之后调用！
+     */
+    ret = i2c_master_get_bus_handle(QMA7981_SCCB_I2C_PORT, &s_bus_handle);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "i2c_new_master_bus failed: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "i2c_master_get_bus_handle(port %d) failed: %s",
+                 QMA7981_SCCB_I2C_PORT, esp_err_to_name(ret));
+        ESP_LOGE(TAG, "请确认：1) esp_camera_init() 已先于本函数调用；"
+                       "2) sdkconfig 中 SCCB 端口号与 QMA7981_SCCB_I2C_PORT 一致");
         return ret;
     }
+    ESP_LOGI(TAG, "Got SCCB I2C bus handle (port %d)", QMA7981_SCCB_I2C_PORT);
 
-    /* 2. 向总线添加 QMA7981 设备 */
+    /*
+     * 【关键步骤 2】将 QMA7981 作为新设备挂载到已有总线上
+     *
+     * 这里不会重新配置 GPIO，只是在总线的设备列表中增加一个地址为
+     * QMA7981_ADDR (0x12) 的设备句柄。
+     *
+     * scl_speed_hz 设为总线已有频率（SCCB_CLK_FREQ=100kHz）中较低者；
+     * 当多个设备共用一条总线时，驱动会取所有设备 scl_speed_hz 的最小值。
+     */
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = QMA7981_ADDR,
@@ -63,8 +97,11 @@ esp_err_t qma7981_init(void)
         ESP_LOGE(TAG, "i2c_master_bus_add_device failed: %s", esp_err_to_name(ret));
         return ret;
     }
+    ESP_LOGI(TAG, "QMA7981 device added to SCCB bus (addr=0x%02X)", QMA7981_ADDR);
 
-    /* 3. 设置 Active 模式（唤醒传感器） */
+    /*
+     * 【步骤 3】设置 Active 模式（唤醒传感器）
+     */
     ret = qma7981_reg_write(QMA7981_REG_PWR_MGMT, QMA7981_PWR_ACTIVE);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "write PWR_MGMT failed: %s", esp_err_to_name(ret));
@@ -72,7 +109,7 @@ esp_err_t qma7981_init(void)
     }
     vTaskDelay(pdMS_TO_TICKS(10));
 
-    ESP_LOGI(TAG, "QMA7981 initialized (active mode)");
+    ESP_LOGI(TAG, "QMA7981 initialized OK (active mode, shared I2C bus)");
     return ESP_OK;
 }
 

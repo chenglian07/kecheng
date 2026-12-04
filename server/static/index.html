@@ -461,9 +461,13 @@ async function fetchTable() {
       var badge = rc.request_id
         ? '<span class="bcl">远程采集</span>'
         : '<span class="bok">周期</span>';
+      // Week 14: 补传数据蓝色标签
+      var backfillTag = (rc.is_backfill === 1 || rc.is_backfill === true)
+        ? ' <span style="background:#3498db;color:#fff;padding:1px 6px;border-radius:8px;font-size:10px;margin-left:4px" title="断网缓存后补传的数据（原始设备时间戳）">补传</span>'
+        : '';
       var tm = rc.ts_server ? fmtT(rc.ts_server) : '--';
       h += '<tr>'
-        + '<td>' + tm + '</td>'
+        + '<td>' + tm + backfillTag + '</td>'
         + '<td style="font-family:inherit">' + (rc.device_id || '') + '</td>'
         + '<td>' + (rc.ax != null ? rc.ax.toFixed(4) : '--') + '</td>'
         + '<td>' + (rc.ay != null ? rc.ay.toFixed(4) : '--') + '</td>'
@@ -743,8 +747,13 @@ async function updateImuStatus() {
     var status = getDataStatus(age);
     var ageText = formatDataAge(timeStr);
     var isStale = status === 'stale';
+    // Week 14: 补传数据标记
+    var isBackfill = (record.is_backfill === 1 || record.is_backfill === true);
     var detailHtml = '更新: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
     detailHtml += '<br>观测时间: ' + new Date(timeStr).toLocaleTimeString();
+    if (isBackfill) {
+      detailHtml += '<br><span style="color:#3498db;font-size:10px">📦 当前为补传数据（非实时），状态基于最近实时记录</span>';
+    }
     if (isStale) {
       detailHtml += '<br><span style="color:#f59e0b;font-size:10px">⚠️ 这是历史观测，非当前状态</span>';
     }

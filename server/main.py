@@ -269,8 +269,20 @@ async def ingest_imu_compat(request: Request):
 
 @app.post("/api/ingest")
 def ingest_data(payload: SensorPayload):
-    """接收传感器数据并存入数据库"""
-    print(f"[INGEST] device={payload.device_id} ax={payload.ax:.4f} ay={payload.ay:.4f} az={payload.az:.4f} ts={payload.ts_device:.3f}")
+    """
+    接收传感器数据并存入数据库
+
+    Week 14: 自动检测补传数据 — 比较 ts_server（服务器接收时间）与 ts_device（设备端时间戳），
+    若差值 > 10 秒，标记 is_backfill=True，说明这是断网后补传的旧数据。
+    """
+    from time import time as _time_now
+    ts_server_epoch = _time_now()
+    delay_sec = ts_server_epoch - payload.ts_device
+    is_backfill = delay_sec > 10.0
+
+    backfill_tag = " [BACKFILL]" if is_backfill else ""
+    print(f"[INGEST{backfill_tag}] device={payload.device_id} ax={payload.ax:.4f} ay={payload.ay:.4f} az={payload.az:.4f} ts={payload.ts_device:.3f} delay={delay_sec:.1f}s")
+
     raw = payload.raw if payload.raw else [0, 0, 0]
     row_id = insert_sensor_record(
         device_id=payload.device_id,
@@ -285,6 +297,7 @@ def ingest_data(payload: SensorPayload):
         raw_z=raw[2] if len(raw) > 2 else 0,
         status=payload.status,
         request_id=payload.request_id,
+        is_backfill=is_backfill,
     )
 
     # 如果有关联的 request_id，更新命令状态为 completed
@@ -293,7 +306,7 @@ def ingest_data(payload: SensorPayload):
         if cmd and cmd["status"] in ("pending", "received"):
             update_command_status(payload.request_id, "completed", result_id=row_id)
 
-    return {"code": 0, "message": "ok", "id": row_id}
+    return {"code": 0, "message": "ok", "id": row_id, "is_backfill": is_backfill}
 
 
 @app.get("/api/data")
@@ -642,18 +655,20 @@ def get_latest_imu_api(
     device_id: str | None = Query(None),
 ):
     """
-    Week 10: 获取最近一条 IMU 传感器数据。
+    Week 10 + Week 14: 获取最近一条 IMU 传感器数据。
     用于前端状态面板判断数据年龄和新鲜度。
-    
+
+    Week 14: 优先返回非补传（实时）记录，避免补传旧数据冒充当前实时状态。
+    如果没有实时记录，则回退返回最新补传记录。
+
     curl 测试:
     curl http://localhost:8000/api/imu/latest
     """
-    from database import query_recent
-    records = query_recent(device_id=device_id, limit=1)
-    if not records:
+    from database import query_latest_realtime
+    record = query_latest_realtime(device_id=device_id)
+    if not record:
         return {"code": 0, "data": None, "message": "暂无 IMU 数据"}
-    # 返回最新一条记录，包含 timestamp 字段
-    return {"code": 0, "data": records[0]}
+    return {"code": 0, "data": record}
 
 
 @app.get("/api/images/latest")
@@ -1104,6 +1119,34 @@ def api_capabilities():
 #   [ESP32] --HTTP--> [边缘主机 FastAPI] --HTTP--> [局域网 GPU 推理服务]
 #                                          或
 #                                        [边缘主机本地 ONNX/TFLite 模型]
+
+# ---------- Week 14: 断网缓存与补传机制 ----------
+#
+# 问题: ESP32 采集的数据在断网时不能丢弃，必须缓存；恢复后补传，且不能冒充实时数据。
+#
+# 实现方案:
+#   1. ESP32 固件（cloud_client.c）:
+#      - 环形缓冲区（Ring Buffer），容量 20 条 IMU 数据
+#      - HTTP 上传失败时，数据存入缓冲区（保留原始 ts_device 时间戳）
+#      - 网络恢复后，优先补传缓冲区旧数据，全部发完再发新数据
+#      - 缓冲区满时覆盖最旧数据，串口打印警告
+#
+#   2. 后端（main.py + database.py）:
+#      - sensor_data 表新增 is_backfill 字段（INTEGER, 默认 0）
+#      - /api/ingest 接收数据后，比较 ts_server 与 ts_device 差值
+#      - 差值 > 10 秒 → 标记 is_backfill = True（补传数据）
+#      - /api/imu/latest 优先返回非补传记录，避免状态面板被旧数据误导
+#
+#   3. 前端（index.html）:
+#      - IMU 数据表格中，补传记录显示蓝色"补传"标签
+#      - 状态监控面板（Week 10）优先使用实时数据判断新鲜度
+#      - 补传数据不会重置"陈旧"状态，保持原有的正常/陈旧/失败判断逻辑
+#
+# 数据流示意:
+#   [ESP32] --上传失败--> [Ring Buffer 缓存] --网络恢复--> [补传到服务器]
+#                                                         (is_backfill=True)
+#   [服务器] --/api/data--> [前端表格] --显示蓝色"补传"标签--> [用户可见]
+#   [服务器] --/api/imu/latest--> [状态面板] --优先实时数据--> [不被旧数据误导]
 
 
 # ---------- Web ----------

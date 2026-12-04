@@ -50,4 +50,14 @@ void cloud_client_set_reporting(bool enabled);
  */
 bool cloud_client_is_reporting(void);
 
+/**
+ * @brief Week 14: 获取补传成功计数（断网恢复后补传到服务器的旧数据条数）
+ */
+int cloud_client_get_backfill_count(void);
+
+/**
+ * @brief Week 14: 获取当前缓冲区中待补传的数据条数
+ */
+int cloud_client_get_cached_count(void);
+
 #endif /* CLOUD_CLIENT_H */

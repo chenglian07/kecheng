@@ -45,6 +45,11 @@ def init_db():
         conn.execute("ALTER TABLE sensor_data ADD COLUMN request_id TEXT")
     except sqlite3.OperationalError:
         pass  # 列已存在
+    # Week 14: 添加 is_backfill 列（补传数据标记）
+    try:
+        conn.execute("ALTER TABLE sensor_data ADD COLUMN is_backfill INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass  # 列已存在
     conn.execute("""
         CREATE TABLE IF NOT EXISTS commands (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,15 +121,16 @@ def insert_sensor_record(
     raw_z: int = 0,
     status: str = "ok",
     request_id: str | None = None,
+    is_backfill: bool = False,
 ) -> int:
     """插入一条传感器记录，返回自增 ID"""
     conn = get_connection()
     ts_server = datetime.now(timezone.utc).isoformat()
     cursor = conn.execute(
         """INSERT INTO sensor_data
-           (device_id, sensor, ts_device, ts_server, ax, ay, az, unit, raw_x, raw_y, raw_z, status, request_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (device_id, sensor, ts_device, ts_server, ax, ay, az, unit, raw_x, raw_y, raw_z, status, request_id),
+           (device_id, sensor, ts_device, ts_server, ax, ay, az, unit, raw_x, raw_y, raw_z, status, request_id, is_backfill)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (device_id, sensor, ts_device, ts_server, ax, ay, az, unit, raw_x, raw_y, raw_z, status, request_id, 1 if is_backfill else 0),
     )
     row_id = cursor.lastrowid
     conn.commit()
@@ -152,6 +158,35 @@ def query_recent(device_id: str | None = None, limit: int = 20) -> list[dict]:
         ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def query_latest_realtime(device_id: str | None = None) -> dict | None:
+    """
+    Week 14: 查询最近一条非补传（实时）的传感器记录。
+    用于状态监控面板，避免补传数据冒充实时数据。
+    如果没有非补传记录，则回退返回最新一条（含补传）。
+    """
+    conn = get_connection()
+    where = "WHERE device_id = ?" if device_id else ""
+    params = [device_id] if device_id else []
+
+    # 优先查非补传记录
+    row = conn.execute(
+        f"""SELECT * FROM sensor_data
+            {where} {'AND' if device_id else 'WHERE'} is_backfill = 0
+            ORDER BY id DESC LIMIT 1""",
+        params,
+    ).fetchone()
+
+    # 回退：如果没有非补传记录，返回最新任意记录
+    if not row:
+        row = conn.execute(
+            f"""SELECT * FROM sensor_data {where} ORDER BY id DESC LIMIT 1""",
+            params,
+        ).fetchone()
+
+    conn.close()
+    return dict(row) if row else None
 
 
 # ========== Commands (Week 2) ==========

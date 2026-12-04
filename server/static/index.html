@@ -198,7 +198,10 @@ tr:hover td{background:#1a1d24}
 <div class="container">
 <!-- Week 10: 系统状态面板 -->
 <div class="status-panel">
-  <div class="status-panel-title">📊 系统状态监控 <span style="font-size:11px;color:#888;font-weight:400">Week 10 - 区分观测与状态</span></div>
+  <div class="status-panel-title" style="display:flex;justify-content:space-between;align-items:center">
+    <span>📊 系统状态监控 <span style="font-size:11px;color:#888;font-weight:400">Week 10 - 区分观测与状态</span></span>
+    <button id="restoreReminderBtn" onclick="restoreDefaultReminder()" style="font-size:11px;padding:3px 10px;background:#dfe6e9;color:#2d3436;border:1px solid #b2bec3;border-radius:4px;cursor:pointer;display:none" title="恢复主动提醒">🔔 恢复默认提醒</button>
+  </div>
   <div class="status-grid">
     <!-- IMU 传感器状态 -->
     <div class="status-item" id="statusImu">
@@ -319,7 +322,8 @@ tr:hover td{background:#1a1d24}
       <div style="font-size:13px;font-weight:600;color:#d63031">⚠️ 画面不可用，是否重新采集？</div>
       <div style="margin-top:8px">
         <button onclick="inquiryConfirmYes()" style="font-size:12px;padding:4px 12px;background:#d63031;color:#fff;border:none;border-radius:4px;cursor:pointer;margin-right:8px">重新采集</button>
-        <button onclick="inquiryConfirmNo()" style="font-size:12px;padding:4px 12px;background:#636e72;color:#fff;border:none;border-radius:4px;cursor:pointer">忽略</button>
+        <button onclick="inquiryConfirmNo()" style="font-size:12px;padding:4px 12px;background:#636e72;color:#fff;border:none;border-radius:4px;cursor:pointer;margin-right:8px">忽略</button>
+        <button onclick="inquiryConfirmMute()" style="font-size:12px;padding:4px 12px;background:#0984e3;color:#fff;border:none;border-radius:4px;cursor:pointer" title="5分钟内不再提醒">🔇 这次不用提醒</button>
       </div>
     </div>
     <!-- Week 8: 人工纠正入口 -->
@@ -724,17 +728,23 @@ async function updateImuStatus() {
     }
     var body = await resp.json();
     var record = body.data;
-    if (!record || !record.timestamp) {
+    if (!record) {
       updateStatusItem('statusImu', 'unknown', null, '暂无数据', false);
       return;
     }
-    var ts = new Date(record.timestamp).getTime();
+    // Week 10 修复：使用 ts_server（服务器时间）而非 timestamp
+    var timeStr = record.ts_server || record.timestamp;
+    if (!timeStr) {
+      updateStatusItem('statusImu', 'unknown', null, '时间字段缺失', false);
+      return;
+    }
+    var ts = new Date(timeStr).getTime();
     var age = Date.now() - ts;
     var status = getDataStatus(age);
-    var ageText = formatDataAge(record.timestamp);
+    var ageText = formatDataAge(timeStr);
     var isStale = status === 'stale';
     var detailHtml = '更新: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
-    detailHtml += '<br>观测时间: ' + new Date(record.timestamp).toLocaleTimeString();
+    detailHtml += '<br>观测时间: ' + new Date(timeStr).toLocaleTimeString();
     if (isStale) {
       detailHtml += '<br><span style="color:#f59e0b;font-size:10px">⚠️ 这是历史观测，非当前状态</span>';
     }
@@ -781,36 +791,33 @@ async function updateImageStatus() {
 async function updateNetworkStatus() {
   try {
     var dev = document.getElementById('deviceSelect').value;
-    var url = '/api/commands/pending';
+    // Week 10 修复：用最近 IMU 数据时间判断网络状态（更可靠）
+    var url = '/api/imu/latest';
     if (dev) url += '?device_id=' + encodeURIComponent(dev);
     var resp = await fetch(url, {signal: AbortSignal.timeout(3000)});
     if (!resp.ok) {
       updateStatusItem('statusNetwork', 'failed', null, '后端不可达', true);
       return;
     }
-    // 检查设备最后心跳（通过最近的命令时间推断）
-    var histUrl = '/api/commands/history';
-    if (dev) histUrl += '?device_id=' + encodeURIComponent(dev) + '&limit=1';
-    else histUrl += '?limit=1';
-    var histResp = await fetch(histUrl, {signal: AbortSignal.timeout(3000)});
-    if (!histResp.ok) {
-      updateStatusItem('statusNetwork', 'failed', null, '无法获取设备状态', true);
+    var body = await resp.json();
+    var record = body.data;
+    if (!record) {
+      updateStatusItem('statusNetwork', 'unknown', null, '暂无设备数据', false);
       return;
     }
-    var histBody = await histResp.json();
-    var cmds = histBody.data || [];
-    if (cmds.length === 0) {
-      updateStatusItem('statusNetwork', 'unknown', null, '暂无设备活动', false);
+    // 用服务器接收时间判断网络活跃度
+    var timeStr = record.ts_server || record.timestamp;
+    if (!timeStr) {
+      updateStatusItem('statusNetwork', 'unknown', null, '无法判断网络状态', false);
       return;
     }
-    var lastCmd = cmds[0];
-    var lastTime = lastCmd.created_at ? new Date(lastCmd.created_at).getTime() : 0;
-    var age = Date.now() - lastTime;
+    var ts = new Date(timeStr).getTime();
+    var age = Date.now() - ts;
     var status = getDataStatus(age);
-    var ageText = formatDataAge(lastCmd.created_at);
+    var ageText = formatDataAge(timeStr);
     var isStale = status === 'stale';
-    var detailHtml = '最后活动: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
-    detailHtml += '<br>时间: ' + new Date(lastCmd.created_at).toLocaleTimeString();
+    var detailHtml = '最后心跳: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
+    detailHtml += '<br>时间: ' + new Date(timeStr).toLocaleTimeString();
     if (isStale) {
       detailHtml += '<br><span style="color:#f59e0b;font-size:10px">⚠️ 设备可能离线</span>';
     }
@@ -1361,6 +1368,23 @@ function animateThree() {
     document.getElementById('visionInquiry').style.display = 'none';
   };
 
+  // Week 12: 用户偏好记忆 — 静默截止时间戳
+  var _userMutedUntil = 0;
+  var MUTE_DURATION = 5 * 60 * 1000;  // 5 分钟
+
+  // Week 12: 判断当前是否处于静默期
+  function _isMuted() {
+    return Date.now() < _userMutedUntil;
+  }
+
+  // Week 12: 更新"恢复默认提醒"按钮的显示状态
+  function _updateRestoreBtn() {
+    var btn = document.getElementById('restoreReminderBtn');
+    if (btn) {
+      btn.style.display = _isMuted() ? '' : 'none';
+    }
+  }
+
   // 暴露给全局（供调试使用）
   window._week9GetInquiryState = function() {
     var now = Date.now();
@@ -1368,8 +1392,48 @@ function animateThree() {
     return {
       lastInquiryTime: _lastInquiryTime,
       cooldownRemaining: Math.max(0, INQUIRY_COOLDOWN - timeSinceLastInquiry),
-      canInquiryNow: timeSinceLastInquiry >= INQUIRY_COOLDOWN
+      canInquiryNow: timeSinceLastInquiry >= INQUIRY_COOLDOWN,
+      // Week 12
+      mutedUntil: _userMutedUntil,
+      isMuted: _isMuted(),
+      muteRemainingMs: Math.max(0, _userMutedUntil - now)
     };
+  };
+
+  // Week 12: 用户点击"这次不用提醒" — 静默 5 分钟
+  window.inquiryConfirmMute = function() {
+    var now = Date.now();
+    _userMutedUntil = now + MUTE_DURATION;
+    var muteUntilTime = new Date(_userMutedUntil);
+    var timeStr = muteUntilTime.toLocaleTimeString('zh-CN', {hour12: false});
+    document.getElementById('visionInquiry').style.display = 'none';
+    _updateRestoreBtn();
+    console.log('[Week12] 用户选择了静默 5 分钟，直到 ' + timeStr + ' 不再提醒');
+    // 在状态面板也显示静默状态
+    var imgDetail = document.getElementById('statusImageDetail');
+    if (imgDetail) {
+      imgDetail.innerHTML += '<div style="color:#0984e3;font-size:11px;margin-top:2px">🔇 提醒已静默至 ' + timeStr + '</div>';
+    }
+  };
+
+  // Week 12: 恢复默认提醒（清除静默）
+  window.restoreDefaultReminder = function() {
+    _userMutedUntil = 0;
+    _lastInquiryTime = 0;  // 同时重置冷却，让下次低分立刻可以提醒
+    _updateRestoreBtn();
+    console.log('[Week12] 用户恢复了默认提醒设置，主动询问已重新启用');
+  };
+
+  // 保存原始 _week9ProactiveInquiry，包装一层静默检查
+  var _originalWeek9Inquiry = _week9ProactiveInquiry;
+  _week9ProactiveInquiry = function(label, score) {
+    if (_isMuted()) {
+      var remaining = Math.ceil((_userMutedUntil - Date.now()) / 1000);
+      console.log('[Week12] 静默期内（剩余 ' + remaining + '秒），跳过主动询问，仅标黄面板');
+      _updateRestoreBtn();
+      return;
+    }
+    _originalWeek9Inquiry(label, score);
   };
 })();
 </script>
@@ -1533,6 +1597,26 @@ function animateThree() {
         var photoReqId=(body.data&&body.data.request_id)||null;
         if(window.triggerCapture) window.triggerCapture(photoReqId);
       }
+      // Week 11: 展示规则版本和多源上下文
+      if(body.rule_version){
+        var ctxHtml='<div class="week11-context" style="margin-top:8px;padding:6px 10px;background:#f0f4ff;border-radius:6px;font-size:12px;color:#555;border:1px solid #d0d8f0;">';
+        ctxHtml+='<span style="color:#4a6fa5;font-weight:bold;">📋 '+body.rule_version+'</span>';
+        if(body.context){
+          var imu=body.context.imu||{};
+          var img=body.context.image||{};
+          var imuIcon=imu.status==='success'?'🟢':imu.status==='stale'?'🟡':'⚪';
+          var imgIcon=img.status==='success'?'🟢':img.status==='stale'?'🟡':'⚪';
+          ctxHtml+=' <span style="margin-left:8px;">'+imuIcon+' IMU:'+imu.status;
+          if(imu.age_sec!=null) ctxHtml+='('+imu.age_sec+'s)';
+          ctxHtml+='</span>';
+          ctxHtml+=' <span style="margin-left:8px;">'+imgIcon+' 图像:'+img.status;
+          if(img.age_sec!=null) ctxHtml+='('+img.age_sec+'s)';
+          if(img.vision_label) ctxHtml+='['+img.vision_label+']';
+          ctxHtml+='</span>';
+        }
+        ctxHtml+='</div>';
+        html+=ctxHtml;
+      }
       thinkingEl.innerHTML=html;
       speak(body.reply||'');
     }catch(err){
@@ -1639,6 +1723,111 @@ function animateThree() {
 
   // 首次打开时显示欢迎消息
   addBubble('你好！我是 EgoLink 智能助手 🤖<br>你可以：<br>• 打字或按住 🎤 说话<br>• "现在的数据是多少？"<br>• "帮我重新采集一次"<br>• "开始采集" / "停止采集"<br>• "拍张照片" / "看看环境"','assistant');
+})();
+</script>
+
+<!-- Week 13: 运行位置与能力清单 + 断网降级提示 -->
+<div style="max-width:1200px;margin:20px auto;padding:0 16px">
+  <!-- 断网降级横幅 -->
+  <div id="week13OfflineBanner" style="display:none;padding:12px 16px;background:#fff3cd;border:1px solid #ffc107;border-radius:8px;margin-bottom:16px;color:#856404;font-size:13px">
+    <strong>⚠️ 离线/降级模式</strong>
+    <span id="week13OfflineMsg"></span>
+  </div>
+
+  <!-- 能力清单面板 -->
+  <div style="background:#fff;border:1px solid #e0e0e0;border-radius:10px;padding:16px;box-shadow:0 2px 8px rgba(0,0,0,0.05)">
+    <div style="font-size:15px;font-weight:700;color:#2d3436;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center">
+      <span>🗺️ 运行位置与能力清单 <span style="font-size:11px;color:#888;font-weight:400">Week 13 - 任务分配与联网增强</span></span>
+      <button onclick="fetchCapabilities()" style="font-size:11px;padding:3px 10px;background:#dfe6e9;border:1px solid #b2bec3;border-radius:4px;cursor:pointer" title="刷新">🔄 刷新</button>
+    </div>
+    <div id="week13CapList" style="font-size:13px;color:#636e72">加载中...</div>
+  </div>
+</div>
+
+<script>
+(function(){
+  // Week 13: 能力清单渲染
+  var _locationColors = {
+    'device': '#00b894',
+    'device+server': '#0984e3',
+    'server_local': '#6c5ce7',
+    'cloud': '#e17055',
+    'browser': '#fdcb6e'
+  };
+  var _locationIcons = {
+    'device': '📡',
+    'device+server': '📡🖥️',
+    'server_local': '🖥️',
+    'cloud': '☁️',
+    'browser': '🌐'
+  };
+
+  window.fetchCapabilities = function() {
+    fetch('/api/capabilities').then(function(r){return r.json()}).then(function(d){
+      if(d.code!==0) return;
+      var caps = d.capabilities;
+      var net = d.network;
+      var html = '<table style="width:100%;border-collapse:collapse;font-size:12px">';
+      html += '<tr style="background:#f8f9fa;text-align:left"><th style="padding:8px;border-bottom:2px solid #dee2e6">功能</th><th style="padding:8px;border-bottom:2px solid #dee2e6">运行位置</th><th style="padding:8px;border-bottom:2px solid #dee2e6">模式</th><th style="padding:8px;border-bottom:2px solid #dee2e6">离线可用</th><th style="padding:8px;border-bottom:2px solid #dee2e6">说明</th></tr>';
+      caps.forEach(function(c){
+        var tagColor = _locationColors[c.location_tag] || '#636e72';
+        var icon = _locationIcons[c.location_tag] || '📦';
+        var modeLabel = c.mode === 'local' ? '本地' : c.mode === 'mock_local' ? 'Mock本地' : '云端API';
+        var modeColor = c.mode === 'local' ? '#00b894' : c.mode === 'mock_local' ? '#6c5ce7' : '#e17055';
+        html += '<tr style="border-bottom:1px solid #f0f0f0">';
+        html += '<td style="padding:8px;font-weight:600">' + icon + ' ' + c.name + '</td>';
+        html += '<td style="padding:8px"><span style="background:' + tagColor + ';color:#fff;padding:2px 8px;border-radius:10px;font-size:11px">' + c.location + '</span></td>';
+        html += '<td style="padding:8px"><span style="color:' + modeColor + ';font-weight:600">' + modeLabel + '</span></td>';
+        html += '<td style="padding:8px">' + (c.local_fallback ? '<span style="color:#00b894">✅</span>' : '<span style="color:#d63031">❌</span>') + '</td>';
+        html += '<td style="padding:8px;color:#888;font-size:11px">' + c.description + '</td>';
+        html += '</tr>';
+      });
+      html += '</table>';
+
+      // 网络状态摘要
+      html += '<div style="margin-top:12px;padding:8px 12px;background:' + (net.degraded_mode ? '#fff3cd' : '#d4edda') + ';border-radius:6px;font-size:12px">';
+      html += '<strong>🌐 网络状态: </strong>';
+      html += '公网可达: ' + (net.internet_reachable ? '<span style="color:#00b894">✅</span>' : '<span style="color:#d63031">❌</span>');
+      html += ' | API Key: ' + (net.has_api_key ? '<span style="color:#00b894">✅ 已配置</span>' : '<span style="color:#fdcb6e">⚠️ 未配置（Mock模式）</span>');
+      if(net.degraded_mode) {
+        html += '<br><span style="color:#856404">' + net.degraded_message + '</span>';
+      }
+      html += '</div>';
+
+      document.getElementById('week13CapList').innerHTML = html;
+
+      // 更新离线横幅
+      var banner = document.getElementById('week13OfflineBanner');
+      var msgEl = document.getElementById('week13OfflineMsg');
+      if(net.degraded_mode || !navigator.onLine) {
+        banner.style.display = 'block';
+        msgEl.textContent = ' ' + (net.degraded_message || '浏览器检测到网络断开。本地采集和反馈功能正常工作。');
+      } else {
+        banner.style.display = 'none';
+      }
+    }).catch(function(err){
+      document.getElementById('week13CapList').innerHTML = '<span style="color:#d63031">加载失败: ' + err.message + '</span>';
+    });
+  };
+
+  // Week 13: 浏览器在线/离线事件监听
+  function _updateOnlineStatus() {
+    var banner = document.getElementById('week13OfflineBanner');
+    var msgEl = document.getElementById('week13OfflineMsg');
+    if(!navigator.onLine) {
+      banner.style.display = 'block';
+      msgEl.textContent = ' 浏览器检测到网络断开。本地采集和反馈（IMU、图像、按键求助、状态监控）正常工作，联网增强功能（视觉推理、语言对话）不可用。';
+      console.log('[Week13] 浏览器进入离线模式 (navigator.onLine=false)');
+    } else {
+      // 重新拉取能力清单以更新状态
+      fetchCapabilities();
+    }
+  }
+  window.addEventListener('online', _updateOnlineStatus);
+  window.addEventListener('offline', _updateOnlineStatus);
+
+  // 初始加载
+  fetchCapabilities();
 })();
 </script>
 </body>

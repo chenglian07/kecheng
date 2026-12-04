@@ -25,7 +25,8 @@ from openai import OpenAI
 # 确保可以 import database
 sys.path.insert(0, os.path.dirname(__file__))
 
-from database import query_recent, create_command
+from database import query_recent, create_command, get_latest_image
+from datetime import datetime
 
 # ---------------------------------------------------------------------------
 # 初始化 OpenAI 客户端
@@ -278,6 +279,134 @@ _TOOL_DISPATCH = {
 
 
 # ---------------------------------------------------------------------------
+# Week 11: 多源上下文获取
+# ---------------------------------------------------------------------------
+
+STALE_THRESHOLD_SEC = 30  # 数据陈旧阈值（秒）
+
+def _get_multi_source_context() -> dict:
+    """
+    Week 11: 获取多源证据上下文，用于注入到 System Prompt。
+    
+    返回:
+        {
+            "imu": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123},
+            "image": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123, "vision_label": "可用|遮挡|..."}
+        }
+    """
+    now = datetime.utcnow()  # 使用 UTC 时间，与 ts_server 的 +00:00 对齐
+    context = {
+        "imu": {"status": "unknown", "last_update": None, "age_sec": None},
+        "image": {"status": "unknown", "last_update": None, "age_sec": None, "vision_label": None}
+    }
+    
+    # 获取 IMU 最新状态
+    imu_records = query_recent(limit=1)
+    if imu_records:
+        rec = imu_records[0]
+        ts_server_str = rec.get("ts_server", "")
+        if ts_server_str:
+            try:
+                ts_server = datetime.fromisoformat(ts_server_str.replace("Z", "+00:00"))
+                # 去掉时区信息，统一按 UTC 比较
+                ts_server = ts_server.replace(tzinfo=None)
+                age_sec = (now - ts_server).total_seconds()
+                status = "success" if age_sec <= STALE_THRESHOLD_SEC else "stale"
+                context["imu"] = {
+                    "status": status,
+                    "last_update": ts_server_str,
+                    "age_sec": round(age_sec, 1)
+                }
+            except Exception:
+                pass
+    
+    # 获取图像最新状态
+    image_record = get_latest_image(status="success")
+    if image_record:
+        created_at_str = image_record.get("created_at", "")
+        if created_at_str:
+            try:
+                created_at = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
+                created_at = created_at.replace(tzinfo=None)
+                age_sec = (now - created_at).total_seconds()
+                status = "success" if age_sec <= STALE_THRESHOLD_SEC else "stale"
+                context["image"] = {
+                    "status": status,
+                    "last_update": created_at_str,
+                    "age_sec": round(age_sec, 1),
+                    "vision_label": image_record.get("vision_label")
+                }
+            except Exception:
+                pass
+    
+    return context
+
+
+def _format_context_for_prompt(context: dict) -> str:
+    """
+    Week 11: 将多源上下文格式化为 System Prompt 中的文本。
+    """
+    imu = context["imu"]
+    image = context["image"]
+    
+    imu_status_map = {
+        "success": "✅ 正常（数据新鲜）",
+        "stale": "⚠️ 陈旧（超过30秒未更新）",
+        "unknown": "❓ 未知（暂无数据）"
+    }
+    image_status_map = {
+        "success": "✅ 正常（画面新鲜）",
+        "stale": "⚠️ 陈旧（超过30秒未更新）",
+        "unknown": "❓ 未知（暂无数据）"
+    }
+    
+    lines = [
+        "## 当前系统状态（Week 11 多源上下文）",
+        "",
+        f"**IMU 传感器状态**: {imu_status_map.get(imu['status'], imu['status'])}",
+    ]
+    
+    if imu["last_update"]:
+        lines.append(f"- 最后更新: {imu['last_update']}")
+        lines.append(f"- 数据年龄: {imu['age_sec']}秒前")
+    else:
+        lines.append("- 暂无 IMU 数据记录")
+    
+    lines.append("")
+    lines.append(f"**图像采集状态**: {image_status_map.get(image['status'], image['status'])}")
+    
+    if image["last_update"]:
+        lines.append(f"- 最后拍摄: {image['last_update']}")
+        lines.append(f"- 图像年龄: {image['age_sec']}秒前")
+        if image["vision_label"]:
+            lines.append(f"- 视觉分析标签: {image['vision_label']}")
+    else:
+        lines.append("- 暂无图像记录")
+    
+    lines.append("")
+    lines.append("## Week 11 决策规则")
+    lines.append("")
+    lines.append("### 规则 1: 信息不足时必须追问")
+    lines.append("- 如果图像状态是 'unknown' 或 'stale'，用户问'周围安全吗？'、'环境怎么样？'等涉及视觉的问题时，")
+    lines.append("  **必须明确回答**: '当前缺乏最新的视觉证据，无法确认周围情况。是否需要我重新拍照采集？'")
+    lines.append("- 如果 IMU 状态是 'unknown' 或 'stale'，用户问'现在设备状态如何？'等涉及传感器的问题时，")
+    lines.append("  **必须明确回答**: '当前 IMU 数据不可用，设备可能离线或数据陈旧。是否需要我重新采集？'")
+    lines.append("")
+    lines.append("### 规则 2: 防呆设计 - 禁止危险推断")
+    lines.append("- 摄像头遮挡/过暗/过曝，**绝对不能**解释为'发生了危险'或'人员安全威胁'")
+    lines.append("- 只能作为'环境画面不可用'来回答，例如: '画面显示遮挡/过暗，可能是镜头被覆盖或环境光线不足'")
+    lines.append("- 绝不能将场景类别（如房间、桌子）转化为'绝对位置'或'人身安全判断'")
+    lines.append("")
+    lines.append("### 规则 3: 冲突状态处理")
+    lines.append("- 如果 IMU 已离线（数据陈旧），但图像刚拍完（新鲜），Agent 的回答要体现出冲突状态:")
+    lines.append("  例如: '视觉正常（刚拍完照片），但 IMU 设备网络可能掉线（数据陈旧）'")
+    lines.append("- 如果图像陈旧但 IMU 正常，也要明确说明: 'IMU 数据正常，但视觉证据已过时'")
+    lines.append("")
+    
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # System Prompt
 # ---------------------------------------------------------------------------
 
@@ -334,6 +463,95 @@ SYSTEM_PROMPT = """\
 # 核心对话函数
 # ---------------------------------------------------------------------------
 
+# Week 11: 规则版本号
+CONTEXT_RULE_VERSION = "context-rule-v1"
+
+def _mock_chat(user_message: str, multi_context: dict) -> dict:
+    """
+    Week 11: Mock 模式 — 无 API Key 时模拟 LLM 回复，演示多源上下文注入效果。
+    """
+    imu = multi_context["imu"]
+    image = multi_context["image"]
+
+    msg = user_message.strip()
+
+    # 模拟防呆规则：视觉相关提问
+    vision_keywords = ["周围", "安全", "环境", "看到", "画面", "视觉", "拍照", "照相"]
+    if any(kw in msg for kw in vision_keywords):
+        if image["status"] == "unknown" or image["status"] == "stale":
+            reply = (
+                "当前缺乏最新的视觉证据，无法确认周围情况。"
+                "是否需要我重新拍照采集？\n\n"
+                f"[Mock 模式] 图像状态: {image['status']}"
+            )
+        elif image.get("vision_label") in ["遮挡", "过暗", "过曝"]:
+            reply = (
+                f"画面显示{image['vision_label']}，可能是镜头被覆盖或环境光线不足，"
+                "属于「环境画面不可用」，并不代表发生了危险或安全威胁。\n\n"
+                f"[Mock 模式] 视觉标签: {image['vision_label']}"
+            )
+        else:
+            reply = f"当前视觉状态正常（标签: {image.get('vision_label', '未知')}），画面可用。\n\n[Mock 模式]"
+    # 模拟工具调用：查询数据
+    elif any(kw in msg for kw in ["数据", "读数", "测量", "加速度", "IMU", "传感器"]):
+        if imu["status"] == "stale":
+            reply = (
+                "当前 IMU 数据已过时（超过30秒未更新），设备可能离线或网络掉线。"
+                "是否需要我重新采集？\n\n"
+                f"[Mock 模式] IMU 状态: stale, 数据年龄: {imu.get('age_sec', '?')}秒"
+            )
+        elif imu["status"] == "unknown":
+            reply = "当前 IMU 数据不可用，设备可能离线或数据陈旧。是否需要我重新采集？\n\n[Mock 模式]"
+        else:
+            records = query_recent(limit=1)
+            if records:
+                rec = records[0]
+                reply = (
+                    f"当前最新 IMU 数据：\n"
+                    f"- ax: {rec.get('ax', 0):.4f} g\n"
+                    f"- ay: {rec.get('ay', 0):.4f} g\n"
+                    f"- az: {rec.get('az', 0):.4f} g\n"
+                    f"- 时间: {rec.get('ts_server', '未知')}\n\n"
+                    f"[Mock 模式] IMU 状态: {imu['status']}"
+                )
+            else:
+                reply = "数据库中暂无 IMU 数据。\n\n[Mock 模式]"
+    # 模拟冲突状态检测
+    elif any(kw in msg for kw in ["状态", "设备", "系统"]):
+        if imu["status"] == "stale" and image["status"] == "success":
+            reply = (
+                "当前系统状态存在冲突：视觉正常（刚拍完照片），"
+                "但 IMU 设备网络可能掉线（数据陈旧）。\n\n"
+                f"[Mock 模式] IMU: stale ({imu.get('age_sec', '?')}s), "
+                f"图像: success ({image.get('age_sec', '?')}s)"
+            )
+        elif imu["status"] == "success" and image["status"] == "stale":
+            reply = (
+                "IMU 数据正常，但视觉证据已过时。\n\n"
+                f"[Mock 模式] IMU: success ({imu.get('age_sec', '?')}s), "
+                f"图像: stale ({image.get('age_sec', '?')}s)"
+            )
+        else:
+            reply = (
+                f"系统状态：IMU {imu['status']}，图像 {image['status']}。\n\n[Mock 模式]"
+            )
+    else:
+        reply = (
+            f"收到您的消息：「{msg}」\n"
+            "当前处于 Mock 模式（未配置 OPENAI_API_KEY），无法调用真实大模型。\n"
+            "如需完整对话功能，请设置环境变量后重启服务。\n\n"
+            f"[Mock 模式] 规则版本: {CONTEXT_RULE_VERSION}"
+        )
+
+    return {
+        "reply": reply,
+        "tool_used": None,
+        "data": None,
+        "rule_version": CONTEXT_RULE_VERSION,
+        "context": multi_context,
+    }
+
+
 def chat(user_message: str, history: list | None = None) -> dict:
     """
     处理用户消息，返回结构化响应。
@@ -348,15 +566,28 @@ def chat(user_message: str, history: list | None = None) -> dict:
         {
             "reply": "大模型给用户的最终文本",
             "tool_used": "工具名" | None,
-            "data": { ... } | None   # 工具返回的原始数据（如有）
+            "data": { ... } | None,   # 工具返回的原始数据（如有）
+            "rule_version": "context-rule-v1"  # Week 11: 规则版本
         }
     """
+    # Week 11: 获取多源上下文（无论 Mock 还是真实模式都需要）
+    multi_context = _get_multi_source_context()
+
+    # Week 11: Mock 模式 — 无 API Key 时自动降级
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    if not api_key:
+        return _mock_chat(user_message, multi_context)
+
     client = _get_client()
     model = _get_model()
 
+    # Week 11: 注入多源上下文到 System Prompt
+    context_text = _format_context_for_prompt(multi_context)
+    full_system_prompt = SYSTEM_PROMPT + "\n\n" + context_text
+
     # 构建消息列表：system + 历史 + 当前用户消息
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": full_system_prompt},
     ]
     if history:
         messages.extend(history)
@@ -386,6 +617,8 @@ def chat(user_message: str, history: list | None = None) -> dict:
                 "reply": assistant_msg.content or "",
                 "tool_used": tool_used,
                 "data": tool_data,
+                "rule_version": CONTEXT_RULE_VERSION,  # Week 11
+                "context": multi_context,  # Week 11: 返回上下文供调试
             }
 
         # ---------- 处理工具调用 ----------
@@ -417,4 +650,6 @@ def chat(user_message: str, history: list | None = None) -> dict:
         "reply": "抱歉，处理过程中出现了过多轮工具调用，请重试。",
         "tool_used": tool_used,
         "data": tool_data,
+        "rule_version": CONTEXT_RULE_VERSION,  # Week 11
+        "context": multi_context,  # Week 11
     }

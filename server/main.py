@@ -878,6 +878,9 @@ def api_chat(payload: ChatPayload):
             "request_id": request_id,
             "session_id": session_id,
             "server_time": time(),
+            # Week 11: 返回规则版本和上下文（供调试和前端展示）
+            "rule_version": result.get("rule_version"),
+            "context": result.get("context"),
         }
     except RuntimeError as e:
         # 环境变量未配置等运行时错误
@@ -954,6 +957,153 @@ async def api_speech_to_text(audio: UploadFile = File(...)):
         return {"code": 0, "text": text}
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"语音识别失败: {e}")
+
+
+# ---------- Week 13: 能力清单与运行位置 ----------
+
+@app.get("/api/capabilities")
+def api_capabilities():
+    """
+    Week 13: 返回系统各功能的运行位置与当前模式。
+    前端据此渲染"运行位置与能力清单"面板。
+
+    返回:
+      capabilities: [
+        {name, location, mode, local_fallback, description},
+        ...
+      ]
+      network: {internet_reachable, degraded_mode}
+    """
+    import os as _os
+
+    api_key = _os.environ.get("OPENAI_API_KEY", "")
+    has_api_key = bool(api_key)
+
+    # 检测公网可达性（尝试访问公网大模型 base_url）
+    internet_ok = True
+    base_url = _os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    try:
+        req = _urllib.Request(base_url, method="HEAD")
+        _direct_open(req, timeout=3)
+    except Exception:
+        internet_ok = False
+
+    vision_mode = "real_api" if has_api_key and internet_ok else "mock_local"
+    llm_mode = "real_api" if has_api_key and internet_ok else "mock_local"
+
+    capabilities = [
+        {
+            "name": "IMU 采集",
+            "location": "ESP32 设备端",
+            "location_tag": "device",
+            "mode": "local",
+            "local_fallback": True,
+            "description": "QMA7981 三轴加速度计，设备端持续上报",
+        },
+        {
+            "name": "图像采集",
+            "location": "ESP32 设备端",
+            "location_tag": "device",
+            "mode": "local",
+            "local_fallback": True,
+            "description": "OV2640 摄像头，设备端拍照后上传至服务器",
+        },
+        {
+            "name": "按键求助事件",
+            "location": "ESP32 设备端 + 服务器",
+            "location_tag": "device+server",
+            "mode": "local",
+            "local_fallback": True,
+            "description": "Week 3: 设备端按键 → 服务器记录 → 前端轮询响应（纯本地闭环）",
+        },
+        {
+            "name": "视觉推理",
+            "location": "服务器端（本地模拟）" if vision_mode == "mock_local" else "云端 API",
+            "location_tag": "server_local" if vision_mode == "mock_local" else "cloud",
+            "mode": vision_mode,
+            "local_fallback": True,
+            "description": (
+                "Week 8: Mock 模式 — 本地随机模拟画面分析（无需联网）"
+                if vision_mode == "mock_local"
+                else "Week 8: 调用 OpenAI 兼容视觉大模型 API（需联网）"
+            ),
+        },
+        {
+            "name": "语言对话",
+            "location": "服务器端（本地模拟）" if llm_mode == "mock_local" else "云端 API",
+            "location_tag": "server_local" if llm_mode == "mock_local" else "cloud",
+            "mode": llm_mode,
+            "local_fallback": True,
+            "description": (
+                "Week 4+11: Mock 模式 — 本地规则引擎模拟对话（无需联网）"
+                if llm_mode == "mock_local"
+                else "Week 4+11: 调用 OpenAI 兼容大模型 API（需联网）"
+            ),
+        },
+        {
+            "name": "系统状态监控",
+            "location": "浏览器前端",
+            "location_tag": "browser",
+            "mode": "local",
+            "local_fallback": True,
+            "description": "Week 10: 前端轮询本地 API，计算数据年龄与陈旧状态",
+        },
+        {
+            "name": "主动询问与偏好记忆",
+            "location": "浏览器前端",
+            "location_tag": "browser",
+            "mode": "local",
+            "local_fallback": True,
+            "description": "Week 9+12: 低分警报 + 静默/恢复默认（纯前端逻辑）",
+        },
+    ]
+
+    degraded = not internet_ok or not has_api_key
+
+    return {
+        "code": 0,
+        "capabilities": capabilities,
+        "network": {
+            "internet_reachable": internet_ok,
+            "has_api_key": has_api_key,
+            "degraded_mode": degraded,
+            "degraded_message": (
+                "当前处于离线/降级模式，联网增强功能（视觉推理、语言对话）不可用，"
+                "但本地采集和反馈（IMU、图像、按键求助、状态监控）正常工作。"
+                if degraded
+                else ""
+            ),
+        },
+    }
+
+
+# ---------- Week 13: 路由说明（端侧推理接入指南） ----------
+#
+# 当前架构（Week 13）:
+#   [ESP32 设备] --HTTP--> [边缘主机/服务器 (FastAPI)] --HTTPS--> [云端大模型 API]
+#
+# 各功能的运行位置:
+#   - IMU 采集 / 图像采集: 在 ESP32 设备端（本地），数据通过 /api/ingest 和 /api/images 上传
+#   - 视觉推理: 当前在服务器端调用 vision_agent.py → 云端 API（或 Mock 本地模拟）
+#   - 语言对话: 当前在服务器端调用 llm_agent.py → 云端 API（或 Mock 本地模拟）
+#   - 按键求助 / 状态监控 / 主动询问: 纯本地闭环（设备 + 服务器 + 浏览器）
+#
+# 断网降级保证:
+#   - 即使外网断开，IMU 采集、图像采集、按键求助、状态监控、主动询问 均正常工作
+#   - 视觉推理和语言对话 自动降级为 Mock 模式（本地规则引擎），不依赖外网
+#
+# 未来接入端侧推理（局域网内运行视觉/语言模型）的修改方式:
+#   1. 在局域网某台机器（如 GPU 工作站）部署推理服务，暴露 HTTP API
+#   2. 修改 vision_agent.py: 将 _get_client() 的 base_url 指向局域网地址
+#      例如: OPENAI_BASE_URL=http://192.168.1.100:8080/v1
+#   3. 修改 llm_agent.py: 同上，将 OPENAI_BASE_URL 指向局域网推理服务
+#   4. 或者: 新增环境变量 VISION_BASE_URL / LLM_BASE_URL 分别控制
+#   5. 无需修改 ESP32 固件或前端代码 — 设备端只与边缘主机通信
+#
+# 路由变化示意:
+#   [ESP32] --HTTP--> [边缘主机 FastAPI] --HTTP--> [局域网 GPU 推理服务]
+#                                          或
+#                                        [边缘主机本地 ONNX/TFLite 模型]
 
 
 # ---------- Web ----------

@@ -636,6 +636,26 @@ async def upload_image(
     }
 
 
+# ========== Week 10: IMU 最新数据接口 ==========
+@app.get("/api/imu/latest")
+def get_latest_imu_api(
+    device_id: str | None = Query(None),
+):
+    """
+    Week 10: 获取最近一条 IMU 传感器数据。
+    用于前端状态面板判断数据年龄和新鲜度。
+    
+    curl 测试:
+    curl http://localhost:8000/api/imu/latest
+    """
+    from database import query_recent
+    records = query_recent(device_id=device_id, limit=1)
+    if not records:
+        return {"code": 0, "data": None, "message": "暂无 IMU 数据"}
+    # 返回最新一条记录，包含 timestamp 字段
+    return {"code": 0, "data": records[0]}
+
+
 @app.get("/api/images/latest")
 def get_latest_image_api(
     device_id: str | None = Query(None),
@@ -701,6 +721,16 @@ def analyze_image_api(image_id: str):
             },
         )
 
+    # 持久化分析结果到数据库
+    from database import update_image_analysis
+    update_image_analysis(
+        image_id=image_id,
+        label=result.get("label", ""),
+        score=result.get("score", 0.0),
+        reasoning=result.get("reasoning", ""),
+        model=result.get("model", ""),
+    )
+
     return {
         "code": 0,
         "message": "分析完成",
@@ -709,6 +739,60 @@ def analyze_image_api(image_id: str):
             "label": result.get("label"),
             "score": result.get("score"),
             "reasoning": result.get("reasoning"),
+            "model": result.get("model"),  # Week 8: 模型版本
+        },
+    }
+
+
+@app.put("/api/images/{image_id}/correct")
+def correct_image_label_api(image_id: str, body: dict):
+    """
+    Week 8: 人工纠正图片标签。
+
+    请求体: {"label": "可用|遮挡|过暗|过曝|模糊"}
+
+    curl 测试:
+    curl -X PUT "http://localhost:8000/api/images/{image_id}/correct" -H "Content-Type: application/json" -d '{"label": "可用"}'
+    """
+    valid_labels = {"可用", "遮挡", "过暗", "过曝", "模糊"}
+    new_label = body.get("label", "")
+
+    if new_label not in valid_labels:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": 1,
+                "message": f"无效的标签: {new_label}，必须是 {valid_labels} 之一",
+            },
+        )
+
+    # 检查图片是否存在
+    conn = None
+    try:
+        from database import get_connection
+        conn = get_connection()
+        row = conn.execute(
+            "SELECT * FROM images WHERE image_id = ?", (image_id,)
+        ).fetchone()
+        if not row:
+            return JSONResponse(
+                status_code=404,
+                content={"code": 1, "message": f"图片记录不存在: {image_id}"},
+            )
+    finally:
+        if conn:
+            conn.close()
+
+    # 更新纠正标签
+    from database import correct_image_label
+    correct_image_label(image_id, new_label)
+
+    return {
+        "code": 0,
+        "message": "标签已纠正",
+        "data": {
+            "image_id": image_id,
+            "corrected_label": new_label,
         },
     }
 

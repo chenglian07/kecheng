@@ -76,6 +76,27 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft Y
 .capture-btn{padding:10px 28px;border:none;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;color:#fff;background:linear-gradient(135deg,#8b5cf6,#7c3aed);box-shadow:0 4px 12px rgba(139,92,246,.3);transition:all .2s;margin-top:12px}
 .capture-btn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 16px rgba(139,92,246,.4)}
 .capture-btn:disabled{opacity:.5;cursor:not-allowed}
+/* Week 10: 系统状态面板 */
+.status-panel{background:#181b22;border:1px solid #2a2d35;border-radius:12px;padding:16px;margin-bottom:16px}
+.status-panel-title{font-size:14px;font-weight:600;color:#f0a500;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.status-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+@media(max-width:700px){.status-grid{grid-template-columns:1fr}}
+.status-item{background:#1e2128;border-radius:8px;padding:12px;border:1px solid #2a2d35;transition:border-color .3s}
+.status-item.stale{border-color:#f59e0b;background:rgba(245,158,11,.05)}
+.status-item.failed{border-color:#ef4444;background:rgba(239,68,68,.05)}
+.status-item.success{border-color:#22c55e}
+.status-item-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.status-item-label{font-size:13px;font-weight:600;color:#e0e0e0}
+.status-badge{font-size:10px;padding:2px 8px;border-radius:4px;font-weight:700;text-transform:uppercase}
+.status-badge.success{background:#22c55e;color:#000}
+.status-badge.stale{background:#f59e0b;color:#000}
+.status-badge.failed{background:#ef4444;color:#fff}
+.status-badge.unknown{background:#555;color:#fff}
+.status-item-detail{font-size:11px;color:#888;line-height:1.6}
+.status-item-detail .age{color:#4fc3f7;font-weight:600}
+.status-item-detail .age.stale{color:#f59e0b}
+.status-warning{margin-top:8px;padding:6px 10px;background:rgba(245,158,11,.1);border:1px solid #f59e0b;border-radius:6px;font-size:11px;color:#f59e0b;display:none}
+.status-warning.show{display:block}
 .bc:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 20px rgba(59,130,246,.4)}.bc:disabled{opacity:.5;cursor:not-allowed}
 .tl{display:flex;align-items:center;justify-content:center;padding:16px 0;font-size:12px}
 .ts{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:60px}
@@ -175,6 +196,46 @@ tr:hover td{background:#1a1d24}
 <div class="sb"><span class="sd" id="statusDot"></span><span id="statusText" style="color:#888">等待连接...</span></div>
 </div>
 <div class="container">
+<!-- Week 10: 系统状态面板 -->
+<div class="status-panel">
+  <div class="status-panel-title">📊 系统状态监控 <span style="font-size:11px;color:#888;font-weight:400">Week 10 - 区分观测与状态</span></div>
+  <div class="status-grid">
+    <!-- IMU 传感器状态 -->
+    <div class="status-item" id="statusImu">
+      <div class="status-item-header">
+        <span class="status-item-label">📡 IMU 传感器</span>
+        <span class="status-badge unknown" id="statusImuBadge">未尝试</span>
+      </div>
+      <div class="status-item-detail" id="statusImuDetail">
+        等待数据...
+      </div>
+      <div class="status-warning" id="statusImuWarning">⚠️ 数据陈旧，可能不是当前状态</div>
+    </div>
+    <!-- 图像采集状态 -->
+    <div class="status-item" id="statusImage">
+      <div class="status-item-header">
+        <span class="status-item-label">📷 图像采集</span>
+        <span class="status-badge unknown" id="statusImageBadge">未尝试</span>
+      </div>
+      <div class="status-item-detail" id="statusImageDetail">
+        等待数据...
+      </div>
+      <div class="status-warning" id="statusImageWarning">⚠️ 数据陈旧，可能不是当前状态</div>
+    </div>
+    <!-- 网络连接状态 -->
+    <div class="status-item" id="statusNetwork">
+      <div class="status-item-header">
+        <span class="status-item-label">🌐 网络连接</span>
+        <span class="status-badge unknown" id="statusNetworkBadge">未尝试</span>
+      </div>
+      <div class="status-item-detail" id="statusNetworkDetail">
+        等待数据...
+      </div>
+      <div class="status-warning" id="statusNetworkWarning">⚠️ 设备可能离线</div>
+    </div>
+  </div>
+</div>
+
 <div class="g2">
 <div class="cd"><div class="ch"><span class="ic">📡</span>远程采集控制<span class="mt">Week 2</span></div>
 <div class="cs"><button class="bc" id="btnCollect" onclick="collectOnce()">🎯 采集一次最新数据</button><div style="font-size:11px;color:#555;text-align:right;padding:4px 0;margin-top:12px" id="lastUpdate"></div></div></div>
@@ -249,9 +310,32 @@ tr:hover td{background:#1a1d24}
     <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
       <span id="visionLabel" style="font-size:14px;font-weight:600;padding:4px 10px;border-radius:4px;background:#dfe6e9">--</span>
       <span id="visionScore" style="font-size:13px;color:#666">置信度: --</span>
+      <span id="visionModel" style="font-size:11px;color:#999">模型: --</span>
     </div>
     <div id="visionReasoning" style="font-size:12px;color:#555;margin-top:6px"></div>
     <div id="visionWarning" style="font-size:12px;color:#e17055;margin-top:6px;display:none">⚠️ 模型不确定，画面可能不可用</div>
+    <!-- Week 9: 内联主动询问提示（替代 confirm 弹窗） -->
+    <div id="visionInquiry" style="margin-top:10px;padding:10px;background:#ffeaa7;border:1px solid #fdcb6e;border-radius:6px;display:none">
+      <div style="font-size:13px;font-weight:600;color:#d63031">⚠️ 画面不可用，是否重新采集？</div>
+      <div style="margin-top:8px">
+        <button onclick="inquiryConfirmYes()" style="font-size:12px;padding:4px 12px;background:#d63031;color:#fff;border:none;border-radius:4px;cursor:pointer;margin-right:8px">重新采集</button>
+        <button onclick="inquiryConfirmNo()" style="font-size:12px;padding:4px 12px;background:#636e72;color:#fff;border:none;border-radius:4px;cursor:pointer">忽略</button>
+      </div>
+    </div>
+    <!-- Week 8: 人工纠正入口 -->
+    <div id="visionCorrect" style="margin-top:10px;padding-top:8px;border-top:1px dashed #ddd;display:none">
+      <span style="font-size:12px;color:#666">📝 人工纠正：</span>
+      <select id="visionCorrectSelect" style="font-size:12px;padding:3px 6px;border:1px solid #ccc;border-radius:3px">
+        <option value="">-- 选择正确标签 --</option>
+        <option value="可用">可用</option>
+        <option value="遮挡">遮挡</option>
+        <option value="过暗">过暗</option>
+        <option value="过曝">过曝</option>
+        <option value="模糊">模糊</option>
+      </select>
+      <button onclick="submitCorrection()" style="font-size:12px;padding:3px 8px;margin-left:6px;background:#00b894;color:#fff;border:none;border-radius:3px;cursor:pointer">确认纠正</button>
+      <span id="visionCorrectedMsg" style="font-size:11px;color:#00b894;margin-left:8px;display:none">✓ 已纠正</span>
+    </div>
   </div>
 </div>
 </div>
@@ -561,6 +645,191 @@ fetchCmdHistory();
 setInterval(fetchLatest, 200);      // 每 200ms 刷新最新数据（实时波形）
 setInterval(fetchTable, 500);       // 每 500ms 刷新底部表格
 setInterval(fetchCloudImage, 2000); // 每 2 秒轮询本地图片
+
+// ========== Week 10: 系统状态监控 ==========
+var STALE_THRESHOLD = 30000; // 30秒阈值
+
+// 计算数据年龄（人类可读）
+function formatDataAge(timestamp) {
+  if (!timestamp) return '未知';
+  var now = Date.now();
+  var ts = new Date(timestamp).getTime();
+  var age = now - ts;
+  if (age < 0) return '未来时间';
+  if (age < 1000) return '刚刚';
+  if (age < 60000) return Math.floor(age / 1000) + '秒前';
+  if (age < 3600000) return Math.floor(age / 60000) + '分钟前';
+  if (age < 86400000) return Math.floor(age / 3600000) + '小时前';
+  return Math.floor(age / 86400000) + '天前';
+}
+
+// 判断数据状态
+function getDataStatus(ageMs) {
+  if (ageMs === null || ageMs === undefined) return 'unknown';
+  if (ageMs < 0) return 'failed'; // 时间异常
+  if (ageMs <= STALE_THRESHOLD) return 'success';
+  return 'stale';
+}
+
+// 更新状态面板 UI
+function updateStatusItem(id, status, ageText, detailText, showWarning) {
+  var item = document.getElementById(id);
+  var badge = document.getElementById(id + 'Badge');
+  var detail = document.getElementById(id + 'Detail');
+  var warning = document.getElementById(id + 'Warning');
+  
+  if (!item || !badge || !detail) return;
+  
+  // 移除旧状态类
+  item.classList.remove('success', 'stale', 'failed');
+  badge.classList.remove('success', 'stale', 'failed', 'unknown');
+  
+  // 添加新状态
+  if (status === 'success') {
+    item.classList.add('success');
+    badge.classList.add('success');
+    badge.textContent = '正常';
+  } else if (status === 'stale') {
+    item.classList.add('stale');
+    badge.classList.add('stale');
+    badge.textContent = '陈旧';
+  } else if (status === 'failed') {
+    item.classList.add('failed');
+    badge.classList.add('failed');
+    badge.textContent = '失败';
+  } else {
+    badge.classList.add('unknown');
+    badge.textContent = '未尝试';
+  }
+  
+  // 更新详情
+  detail.innerHTML = detailText;
+  
+  // 显示/隐藏警告
+  if (warning) {
+    warning.classList.toggle('show', showWarning || false);
+  }
+}
+
+// 获取并更新 IMU 状态
+async function updateImuStatus() {
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var url = '/api/imu/latest';
+    if (dev) url += '?device_id=' + encodeURIComponent(dev);
+    var resp = await fetch(url, {signal: AbortSignal.timeout(3000)});
+    if (!resp.ok) {
+      updateStatusItem('statusImu', 'failed', null, '请求失败', false);
+      return;
+    }
+    var body = await resp.json();
+    var record = body.data;
+    if (!record || !record.timestamp) {
+      updateStatusItem('statusImu', 'unknown', null, '暂无数据', false);
+      return;
+    }
+    var ts = new Date(record.timestamp).getTime();
+    var age = Date.now() - ts;
+    var status = getDataStatus(age);
+    var ageText = formatDataAge(record.timestamp);
+    var isStale = status === 'stale';
+    var detailHtml = '更新: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
+    detailHtml += '<br>观测时间: ' + new Date(record.timestamp).toLocaleTimeString();
+    if (isStale) {
+      detailHtml += '<br><span style="color:#f59e0b;font-size:10px">⚠️ 这是历史观测，非当前状态</span>';
+    }
+    updateStatusItem('statusImu', status, ageText, detailHtml, isStale);
+  } catch (e) {
+    updateStatusItem('statusImu', 'failed', null, '请求异常: ' + (e.message || '未知'), false);
+  }
+}
+
+// 获取并更新图像状态
+async function updateImageStatus() {
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var url = '/api/images/latest';
+    if (dev) url += '?device_id=' + encodeURIComponent(dev);
+    var resp = await fetch(url, {signal: AbortSignal.timeout(3000)});
+    if (!resp.ok) {
+      updateStatusItem('statusImage', 'failed', null, '请求失败', false);
+      return;
+    }
+    var body = await resp.json();
+    var record = body.data;
+    if (!record || !record.created_at) {
+      updateStatusItem('statusImage', 'unknown', null, '暂无图片', false);
+      return;
+    }
+    var ts = new Date(record.created_at).getTime();
+    var age = Date.now() - ts;
+    var status = getDataStatus(age);
+    var ageText = formatDataAge(record.created_at);
+    var isStale = status === 'stale';
+    var detailHtml = '拍摄: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
+    detailHtml += '<br>拍摄时间: ' + new Date(record.created_at).toLocaleTimeString();
+    if (isStale) {
+      detailHtml += '<br><span style="color:#f59e0b;font-size:10px">⚠️ 这是历史照片，非当前画面</span>';
+    }
+    updateStatusItem('statusImage', status, ageText, detailHtml, isStale);
+  } catch (e) {
+    updateStatusItem('statusImage', 'failed', null, '请求异常: ' + (e.message || '未知'), false);
+  }
+}
+
+// 获取并更新网络状态
+async function updateNetworkStatus() {
+  try {
+    var dev = document.getElementById('deviceSelect').value;
+    var url = '/api/commands/pending';
+    if (dev) url += '?device_id=' + encodeURIComponent(dev);
+    var resp = await fetch(url, {signal: AbortSignal.timeout(3000)});
+    if (!resp.ok) {
+      updateStatusItem('statusNetwork', 'failed', null, '后端不可达', true);
+      return;
+    }
+    // 检查设备最后心跳（通过最近的命令时间推断）
+    var histUrl = '/api/commands/history';
+    if (dev) histUrl += '?device_id=' + encodeURIComponent(dev) + '&limit=1';
+    else histUrl += '?limit=1';
+    var histResp = await fetch(histUrl, {signal: AbortSignal.timeout(3000)});
+    if (!histResp.ok) {
+      updateStatusItem('statusNetwork', 'failed', null, '无法获取设备状态', true);
+      return;
+    }
+    var histBody = await histResp.json();
+    var cmds = histBody.data || [];
+    if (cmds.length === 0) {
+      updateStatusItem('statusNetwork', 'unknown', null, '暂无设备活动', false);
+      return;
+    }
+    var lastCmd = cmds[0];
+    var lastTime = lastCmd.created_at ? new Date(lastCmd.created_at).getTime() : 0;
+    var age = Date.now() - lastTime;
+    var status = getDataStatus(age);
+    var ageText = formatDataAge(lastCmd.created_at);
+    var isStale = status === 'stale';
+    var detailHtml = '最后活动: <span class="age' + (isStale ? ' stale' : '') + '">' + ageText + '</span>';
+    detailHtml += '<br>时间: ' + new Date(lastCmd.created_at).toLocaleTimeString();
+    if (isStale) {
+      detailHtml += '<br><span style="color:#f59e0b;font-size:10px">⚠️ 设备可能离线</span>';
+    }
+    updateStatusItem('statusNetwork', status, ageText, detailHtml, isStale);
+  } catch (e) {
+    updateStatusItem('statusNetwork', 'failed', null, '请求异常: ' + (e.message || '未知'), true);
+  }
+}
+
+// 定时刷新状态面板
+function refreshStatusPanel() {
+  updateImuStatus();
+  updateImageStatus();
+  updateNetworkStatus();
+}
+
+// 初始化时立即刷新一次，然后每 5 秒刷新
+refreshStatusPanel();
+setInterval(refreshStatusPanel, 5000);
 
 // ========== Week 3: 求助事件 ==========
 var _heTestCounter = 100;
@@ -878,6 +1147,9 @@ function animateThree() {
   // 渲染本地上传的图片（ESP32 上传到 /api/images，file_path 如 /static/uploads/xxx.jpg）
   window.showLocalImage=function(fileUrl,timeStr,imageId){
     if(!fileUrl)return;
+    // Week 9: 只有图片确实变化时才重置分析结果
+    var isSameImage = (window.__currentImageId === imageId);
+    
     imgDisplay.src=fileUrl;
     imgDisplay.style.display='block';
     imgPlaceholder.style.display='none';
@@ -890,9 +1162,14 @@ function animateThree() {
     // Week 8: 显示分析按钮，存储当前图片 ID
     window.__currentImageId=imageId||null;
     document.getElementById('analyzeBtn').style.display=imageId?'':'none';
-    // 隐藏之前的分析结果
-    document.getElementById('visionResult').style.display='none';
-    document.getElementById('recaptureBtn').style.display='none';
+    
+    // Week 9: 只有新图片才隐藏分析结果，避免轮询覆盖
+    if(!isSameImage){
+      document.getElementById('visionResult').style.display='none';
+      document.getElementById('recaptureBtn').style.display='none';
+      document.getElementById('visionCorrect').style.display='none';
+      document.getElementById('visionInquiry').style.display='none';
+    }
   };
 
   // 手动抓拍：向本地服务下发 take_photo 命令（ESP32 轮询执行并上传公网）
@@ -947,12 +1224,18 @@ function animateThree() {
     var visionScore=document.getElementById('visionScore');
     var visionReasoning=document.getElementById('visionReasoning');
     var visionWarning=document.getElementById('visionWarning');
+    var visionModel=document.getElementById('visionModel');
+    var visionCorrect=document.getElementById('visionCorrect');
     visionResult.style.display='block';
     visionLabel.textContent='分析中...';
     visionLabel.style.background='#dfe6e9';
     visionScore.textContent='置信度: --';
     visionReasoning.textContent='正在调用视觉大模型...';
     visionWarning.style.display='none';
+    visionModel.textContent='模型: --';
+    visionCorrect.style.display='none';
+    document.getElementById('visionCorrectedMsg').style.display='none';
+    document.getElementById('visionCorrectSelect').value='';
 
     fetch('/api/images/'+encodeURIComponent(imageId)+'/analyze',{method:'POST'})
       .then(function(r){return r.json();})
@@ -976,14 +1259,20 @@ function animateThree() {
         visionScore.textContent='置信度: '+(score*100).toFixed(0)+'%';
         // 推理说明
         visionReasoning.textContent=d.reasoning||'';
+        // 模型版本
+        visionModel.textContent='模型: '+(d.model||'未知');
         // 低置信度警告
         if(score<0.6){
           visionWarning.style.display='block';
           document.getElementById('recaptureBtn').style.display='';
+          // Week 9: 主动询问（带冷却时间）
+          _week9ProactiveInquiry(d.label, score);
         }else{
           visionWarning.style.display='none';
           document.getElementById('recaptureBtn').style.display='none';
         }
+        // 显示人工纠正入口
+        visionCorrect.style.display='block';
       })
       .catch(function(e){
         _analyzing=false;
@@ -992,6 +1281,95 @@ function animateThree() {
         visionLabel.textContent='请求失败';
         visionReasoning.textContent=e.message||'网络错误';
       });
+  };
+
+  // Week 8: 提交人工纠正
+  window.submitCorrection=function(){
+    var imageId=window.__currentImageId;
+    if(!imageId){alert('没有可纠正的图片');return;}
+    var select=document.getElementById('visionCorrectSelect');
+    var newLabel=select.value;
+    if(!newLabel){alert('请选择正确的标签');return;}
+
+    fetch('/api/images/'+encodeURIComponent(imageId)+'/correct',{
+      method:'PUT',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({label:newLabel})
+    })
+    .then(function(r){return r.json();})
+    .then(function(b){
+      if(b.code===0){
+        document.getElementById('visionCorrectedMsg').style.display='inline';
+        // 更新标签显示
+        var visionLabel=document.getElementById('visionLabel');
+        var labelColors={'可用':'#00b894','遮挡':'#fdcb6e','过暗':'#e17055','过曝':'#e17055','模糊':'#fdcb6e'};
+        visionLabel.textContent=newLabel+' (已纠正)';
+        visionLabel.style.background=labelColors[newLabel]||'#dfe6e9';
+        visionLabel.style.color=(newLabel==='可用')?'#fff':'#333';
+      }else{
+        alert('纠正失败: '+(b.message||'未知错误'));
+      }
+    })
+    .catch(function(e){
+      alert('请求失败: '+(e.message||'网络错误'));
+    });
+  };
+
+  // Week 9: 主动询问机制（带冷却时间）
+  var _lastInquiryTime = 0;  // 上次询问时间戳
+  var INQUIRY_COOLDOWN = 30000;  // 冷却时间 30 秒
+
+  function _week9ProactiveInquiry(label, score) {
+    var now = Date.now();
+    var timeSinceLastInquiry = now - _lastInquiryTime;
+
+    // 如果在冷却时间内，不弹窗，只安静显示结果
+    if (timeSinceLastInquiry < INQUIRY_COOLDOWN) {
+      console.log('[Week9] 冷却期内（剩余 ' + Math.ceil((INQUIRY_COOLDOWN - timeSinceLastInquiry) / 1000) + '秒），跳过主动询问');
+      return;
+    }
+
+    // 记录询问时间
+    _lastInquiryTime = now;
+
+    // 语音播报（如果启用了 TTS）
+    var ttsEnabled = localStorage.getItem('ttsEnabled') !== 'false';
+    if (ttsEnabled && 'speechSynthesis' in window) {
+      var utterance = new SpeechSynthesisUtterance('画面不可用，请问是否需要重新采集？');
+      utterance.lang = 'zh-CN';
+      utterance.rate = 1.0;
+      window.speechSynthesis.speak(utterance);
+    }
+
+    // 显示内联询问提示（替代 confirm 弹窗）
+    setTimeout(function() {
+      document.getElementById('visionInquiry').style.display = 'block';
+      console.log('[Week9] 显示内联询问提示');
+    }, 500);
+  }
+
+  // 用户点击"重新采集"
+  window.inquiryConfirmYes = function() {
+    console.log('[Week9] 用户选择重新采集');
+    document.getElementById('visionInquiry').style.display = 'none';
+    triggerCapture();
+  };
+
+  // 用户点击"忽略"
+  window.inquiryConfirmNo = function() {
+    console.log('[Week9] 用户选择忽略，进入冷却期');
+    document.getElementById('visionInquiry').style.display = 'none';
+  };
+
+  // 暴露给全局（供调试使用）
+  window._week9GetInquiryState = function() {
+    var now = Date.now();
+    var timeSinceLastInquiry = now - _lastInquiryTime;
+    return {
+      lastInquiryTime: _lastInquiryTime,
+      cooldownRemaining: Math.max(0, INQUIRY_COOLDOWN - timeSinceLastInquiry),
+      canInquiryNow: timeSinceLastInquiry >= INQUIRY_COOLDOWN
+    };
   };
 })();
 </script>

@@ -8,9 +8,14 @@ Week 8: 视觉推理与反馈 — Vision Agent 模块
   - 返回结构化结果：label, score, reasoning
 
 环境变量：
-  OPENAI_API_KEY   — 必填（复用 llm_agent 的配置）
+  OPENAI_API_KEY   — 可选（如未设置，自动进入 Mock 模式）
   OPENAI_BASE_URL  — 可选（复用 llm_agent 的配置）
   VISION_MODEL     — 可选，视觉模型名（默认 gpt-4o）
+
+Mock 模式：
+  - 当 OPENAI_API_KEY 未设置时，自动启用本地模拟推理
+  - 模拟 1-2 秒延迟，随机返回画面状态
+  - model 字段标记为 "mock-vision-v1 (本地模拟)"
 
 防呆设计：
   - Prompt 明确禁止模型输出精确地理位置或人身安全判断
@@ -21,20 +26,72 @@ Week 8: 视觉推理与反馈 — Vision Agent 模块
 import base64
 import json
 import os
+import random
 import sys
-
-from openai import OpenAI
+import time
 
 # 确保可以 import database
 sys.path.insert(0, os.path.dirname(__file__))
 
 
 # ---------------------------------------------------------------------------
+# Mock 模式检测
+# ---------------------------------------------------------------------------
+
+def _is_mock_mode() -> bool:
+    """
+    检测是否应该使用 Mock 模式。
+    当 OPENAI_API_KEY 未设置或为空时，返回 True。
+    """
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    return not api_key
+
+
+def _mock_analyze(image_path: str) -> dict:
+    """
+    Mock 模式：本地模拟视觉推理。
+    模拟 1-2 秒延迟，随机返回画面状态。
+    """
+    # 模拟网络延迟 1-2 秒
+    delay = random.uniform(1.0, 2.0)
+    time.sleep(delay)
+
+    # 模拟 3 种结果
+    mock_results = [
+        {
+            "label": "可用",
+            "score": 0.85,
+            "reasoning": "当前画面光线充足，可正常识别",
+        },
+        {
+            "label": "过暗",
+            "score": 0.35,
+            "reasoning": "画面整体偏暗，疑似环境光线不足",
+        },
+        {
+            "label": "遮挡",
+            "score": 0.20,
+            "reasoning": "画面大部分为黑色，疑似镜头被遮挡",
+        },
+    ]
+
+    result = random.choice(mock_results)
+    result["success"] = True
+    result["model"] = "mock-vision-v1 (本地模拟)"
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 初始化 OpenAI 客户端（复用 llm_agent 的环境变量）
 # ---------------------------------------------------------------------------
 
-def _get_client() -> OpenAI:
+def _get_client():
     """构建 OpenAI 客户端"""
+    try:
+        from openai import OpenAI
+    except ImportError:
+        raise RuntimeError("未安装 openai 库，请执行: pip install openai")
+
     api_key = os.environ.get("OPENAI_API_KEY", "")
     base_url = os.environ.get("OPENAI_BASE_URL")
     if not api_key:
@@ -120,9 +177,15 @@ def analyze_image(image_path: str) -> dict:
             "score": 0.0~1.0,
             "reasoning": "分析理由",
             "success": True/False,
+            "model": "模型名称",
             "error": "错误信息（仅失败时）"
         }
     """
+    # Mock 模式：未配置 API Key 时使用本地模拟
+    if _is_mock_mode():
+        print("[vision_agent] Mock 模式：未配置 OPENAI_API_KEY，使用本地模拟推理")
+        return _mock_analyze(image_path)
+
     # 将 URL 路径转换为绝对文件路径
     if image_path.startswith("/static/"):
         # 从 URL 路径提取文件名
@@ -203,6 +266,7 @@ def analyze_image(image_path: str) -> dict:
         # 尝试解析 JSON
         result = _parse_vision_response(content)
         result["success"] = True
+        result["model"] = model  # 记录模型版本
         return result
 
     except Exception as e:
@@ -212,6 +276,7 @@ def analyze_image(image_path: str) -> dict:
             "label": None,
             "score": 0.0,
             "reasoning": None,
+            "model": _get_vision_model(),
         }
 
 

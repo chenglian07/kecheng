@@ -244,6 +244,40 @@ def update_command_status(
     return dict(row) if row else None
 
 
+def update_image_analysis(
+    image_id: str,
+    label: str,
+    score: float,
+    reasoning: str,
+    model: str,
+) -> bool:
+    """Week 8: 更新图片的视觉分析结果"""
+    conn = get_connection()
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """UPDATE images SET
+           vision_label = ?, vision_score = ?, vision_reasoning = ?,
+           vision_model = ?, vision_analyzed_at = ?
+           WHERE image_id = ?""",
+        (label, score, reasoning, model, now, image_id),
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
+def correct_image_label(image_id: str, corrected_label: str) -> bool:
+    """Week 8: 人工纠正标签"""
+    conn = get_connection()
+    conn.execute(
+        "UPDATE images SET vision_corrected = ? WHERE image_id = ?",
+        (corrected_label, image_id),
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
 def get_command(request_id: str) -> dict | None:
     """查询单条命令"""
     conn = get_connection()
@@ -450,9 +484,29 @@ def init_images_table(conn: sqlite3.Connection):
             request_id  TEXT,
             created_at  TEXT NOT NULL,
             file_path   TEXT NOT NULL,
-            status      TEXT NOT NULL DEFAULT 'capturing'
+            status      TEXT NOT NULL DEFAULT 'capturing',
+            -- Week 8: 视觉分析结果
+            vision_label    TEXT,
+            vision_score    REAL,
+            vision_reasoning TEXT,
+            vision_model    TEXT,
+            vision_corrected TEXT,  -- 人工纠正后的标签（NULL 表示未纠正）
+            vision_analyzed_at TEXT  -- 分析时间
         )
     """)
+    # 兼容旧数据库：尝试添加新列（如果表已存在）
+    for col, col_type in [
+        ("vision_label", "TEXT"),
+        ("vision_score", "REAL"),
+        ("vision_reasoning", "TEXT"),
+        ("vision_model", "TEXT"),
+        ("vision_corrected", "TEXT"),
+        ("vision_analyzed_at", "TEXT"),
+    ]:
+        try:
+            conn.execute(f"ALTER TABLE images ADD COLUMN {col} {col_type}")
+        except Exception:
+            pass  # 列已存在
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_img_device_status
         ON images(device_id, status)

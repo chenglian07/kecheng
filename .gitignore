@@ -125,3 +125,17 @@ server/w*.txt
 # Uploaded images (user data, not source)
 server/static/uploads/
 
+# ESP-IDF managed components (auto-downloaded)
+managed_components/
+
+# Environment configuration files
+.env
+.env.*
+*.env
+
+# Server test/temp data files
+server/test*.txt
+
+# Node modules (if any frontend build tooling)
+node_modules/
+

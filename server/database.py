@@ -104,6 +104,39 @@ def init_db():
     # Week 7: 图片表
     init_images_table(conn)
 
+    # Week 15/16: 测试任务表
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS test_tasks (
+            task_id         TEXT PRIMARY KEY,
+            task_name       TEXT NOT NULL,
+            task_type       TEXT NOT NULL DEFAULT 'manual',
+            description     TEXT,
+            status          TEXT NOT NULL DEFAULT 'pending',
+            created_at      TEXT NOT NULL,
+            started_at      TEXT,
+            completed_at    TEXT,
+            result          TEXT,
+            notes           TEXT,
+            week            INTEGER NOT NULL DEFAULT 15
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS test_observations (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id         TEXT NOT NULL,
+            observation_type TEXT NOT NULL DEFAULT 'note',
+            content         TEXT NOT NULL,
+            timestamp       TEXT NOT NULL,
+            FOREIGN KEY (task_id) REFERENCES test_tasks(task_id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_tt_status ON test_tasks(status)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_to_task ON test_observations(task_id)
+    """)
+
     conn.commit()
     conn.close()
 
@@ -392,6 +425,22 @@ def query_recent_commands(device_id: str | None = None, limit: int = 20) -> list
     return [dict(r) for r in rows]
 
 
+def cancel_command(request_id: str) -> dict | None:
+    """Week 15: 取消命令"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        "UPDATE commands SET status = 'cancelled', completed_at = ? WHERE request_id = ?",
+        (now, request_id),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM commands WHERE request_id = ?", (request_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
 # ========== Week 3: 求助事件 CRUD ==========
 
 def insert_help_event(
@@ -629,3 +678,184 @@ def expire_help_events(max_age_sec: int = 120):
     )
     conn.commit()
     conn.close()
+
+
+# ========== Week 15/16: 测试任务 CRUD ==========
+
+def create_test_task(
+    task_id: str,
+    task_name: str,
+    task_type: str = "manual",
+    description: str = "",
+    week: int = 15,
+) -> dict:
+    """创建测试任务"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        """INSERT INTO test_tasks
+           (task_id, task_name, task_type, description, status, created_at, week)
+           VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
+        (task_id, task_name, task_type, description, now, week),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM test_tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def start_test_task(task_id: str) -> dict | None:
+    """开始测试任务"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        "UPDATE test_tasks SET status = 'running', started_at = ? WHERE task_id = ?",
+        (now, task_id),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM test_tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def complete_test_task(
+    task_id: str,
+    result: str,
+    notes: str = "",
+) -> dict | None:
+    """完成测试任务"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        """UPDATE test_tasks SET status = 'completed', completed_at = ?, result = ?, notes = ?
+           WHERE task_id = ?""",
+        (now, result, notes, task_id),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM test_tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def fail_test_task(task_id: str, notes: str = "") -> dict | None:
+    """标记测试任务失败"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    conn.execute(
+        """UPDATE test_tasks SET status = 'failed', completed_at = ?, result = 'failed', notes = ?
+           WHERE task_id = ?""",
+        (notes, task_id),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM test_tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_test_task(task_id: str) -> dict | None:
+    """查询单个测试任务"""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT * FROM test_tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def query_test_tasks(week: int | None = None, status: str | None = None, limit: int = 50) -> list[dict]:
+    """查询测试任务列表"""
+    conn = get_connection()
+    conditions = []
+    params = []
+    if week is not None:
+        conditions.append("week = ?")
+        params.append(week)
+    if status is not None:
+        conditions.append("status = ?")
+        params.append(status)
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    rows = conn.execute(
+        f"SELECT * FROM test_tasks {where} ORDER BY created_at DESC LIMIT ?",
+        params + [limit],
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def add_observation(
+    task_id: str,
+    observation_type: str = "note",
+    content: str = "",
+) -> int:
+    """添加观察记录"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    cursor = conn.execute(
+        """INSERT INTO test_observations (task_id, observation_type, content, timestamp)
+           VALUES (?, ?, ?, ?)""",
+        (task_id, observation_type, content, now),
+    )
+    conn.commit()
+    row_id = cursor.lastrowid
+    conn.close()
+    return row_id
+
+
+def get_observations(task_id: str) -> list[dict]:
+    """获取任务的所有观察记录"""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT * FROM test_observations WHERE task_id = ? ORDER BY timestamp ASC",
+        (task_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_test_summary(week: int | None = None) -> dict:
+    """Week 16: 获取测试汇总统计"""
+    conn = get_connection()
+    where = f"WHERE week = {week}" if week is not None else ""
+
+    total = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM test_tasks {where}"
+    ).fetchone()["cnt"]
+
+    completed = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM test_tasks {where} {'AND' if where else 'WHERE'} status = 'completed'"
+    ).fetchone()["cnt"]
+
+    failed = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM test_tasks {where} {'AND' if where else 'WHERE'} status = 'failed'"
+    ).fetchone()["cnt"]
+
+    pending = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM test_tasks {where} {'AND' if where else 'WHERE'} status = 'pending'"
+    ).fetchone()["cnt"]
+
+    running = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM test_tasks {where} {'AND' if where else 'WHERE'} status = 'running'"
+    ).fetchone()["cnt"]
+
+    conn.close()
+
+    completion_rate = (completed / total * 100) if total > 0 else 0
+    success_rate = (completed / (completed + failed) * 100) if (completed + failed) > 0 else 0
+
+    return {
+        "total": total,
+        "completed": completed,
+        "failed": failed,
+        "pending": pending,
+        "running": running,
+        "completion_rate": round(completion_rate, 1),
+        "success_rate": round(success_rate, 1),
+    }

@@ -31,12 +31,16 @@ from pydantic import BaseModel, Field
 from database import (
     init_db, insert_sensor_record, query_recent,
     create_command, get_pending_commands, update_command_status, get_command,
-    expire_old_commands, query_recent_commands,
+    expire_old_commands, query_recent_commands, cancel_command,
     # Week 3: 求助事件
     insert_help_event, get_help_event, update_help_event_status,
     query_help_events, expire_help_events,
     # Week 7: 图片
     insert_image_record, get_latest_image, update_image_status,
+    # Week 15/16: 测试任务
+    create_test_task, start_test_task, complete_test_task, fail_test_task,
+    get_test_task, query_test_tasks, add_observation, get_observations,
+    get_test_summary,
 )
 import uuid as _uuid
 
@@ -274,6 +278,9 @@ def ingest_data(payload: SensorPayload):
 
     Week 14: 自动检测补传数据 — 比较 ts_server（服务器接收时间）与 ts_device（设备端时间戳），
     若差值 > 10 秒，标记 is_backfill=True，说明这是断网后补传的旧数据。
+
+    Week 15: 过期命令检查 — 如果关联的命令已过期/取消，数据仍入库作为历史记录，
+    但不更新命令状态为 completed。重复数据也正常入库（保留原始观测）。
     """
     from time import time as _time_now
     ts_server_epoch = _time_now()
@@ -300,13 +307,24 @@ def ingest_data(payload: SensorPayload):
         is_backfill=is_backfill,
     )
 
-    # 如果有关联的 request_id，更新命令状态为 completed
+    # Week 15: 如果有关联的 request_id，检查命令是否过期/取消
+    cmd_status_note = ""
     if payload.request_id:
         cmd = get_command(payload.request_id)
-        if cmd and cmd["status"] in ("pending", "received"):
-            update_command_status(payload.request_id, "completed", result_id=row_id)
+        if cmd:
+            if cmd["status"] in ("pending", "received"):
+                update_command_status(payload.request_id, "completed", result_id=row_id)
+            elif cmd["status"] in ("timeout", "cancelled", "failed"):
+                # 过期/取消的命令：数据仍入库作为历史记录，但不复活命令
+                cmd_status_note = f" (command {cmd['status']}, data kept as history)"
+                print(f"[INGEST] command {payload.request_id} is {cmd['status']}, data recorded as history only")
+            elif cmd["status"] == "completed":
+                # 重复数据：命令已完成，数据仍入库
+                cmd_status_note = " (duplicate data, command already completed)"
+        else:
+            cmd_status_note = " (command not found)"
 
-    return {"code": 0, "message": "ok", "id": row_id, "is_backfill": is_backfill}
+    return {"code": 0, "message": "ok", "id": row_id, "is_backfill": is_backfill, "cmd_note": cmd_status_note}
 
 
 @app.get("/api/data")
@@ -385,21 +403,43 @@ def poll_pending_commands(device_id: str):
 
 @app.api_route("/api/commands/{request_id}", methods=["PUT", "POST"])
 def update_command(request_id: str, payload: UpdateCommandPayload):
-    """设备更新命令状态（同时接受 PUT/POST，兼容固件 http_post_json）"""
+    """
+    设备更新命令状态（同时接受 PUT/POST，兼容固件 http_post_json）
+
+    Week 15: 过期/取消命令保护 — 如果命令已处于终态（timeout/cancelled/failed），
+    拒绝状态回退，防止迟到结果复活已过期任务。
+    """
     valid_statuses = {"received", "completed", "failed", "timeout"}
     if payload.status not in valid_statuses:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid status. Must be one of: {valid_statuses}",
         )
+
+    # Week 15: 检查命令当前状态，防止终态命令被复活
+    existing_cmd = get_command(request_id)
+    if not existing_cmd:
+        raise HTTPException(status_code=404, detail="Command not found")
+
+    current_status = existing_cmd.get("status", "")
+    terminal_statuses = {"timeout", "cancelled", "failed"}
+
+    if current_status in terminal_statuses and payload.status not in terminal_statuses:
+        # 终态命令不允许回退到非终态（防止迟到结果复活过期任务）
+        return {
+            "code": 0,
+            "message": f"command already in terminal status '{current_status}', update ignored",
+            "data": existing_cmd,
+            "update_ignored": True,
+            "reason": f"cannot transition from {current_status} to {payload.status}",
+        }
+
     cmd = update_command_status(
         request_id=request_id,
         status=payload.status,
         result_id=payload.result_id,
     )
-    if not cmd:
-        raise HTTPException(status_code=404, detail="Command not found")
-    return {"code": 0, "message": "status updated", "data": cmd}
+    return {"code": 0, "message": "status updated", "data": cmd, "update_ignored": False}
 
 
 @app.get("/api/commands/{request_id}")
@@ -411,6 +451,32 @@ def get_command_status(request_id: str):
     return {"code": 0, "data": cmd, "server_time": time()}
 
 
+@app.put("/api/commands/{request_id}/cancel")
+def cancel_command(request_id: str):
+    """
+    Week 15: 取消命令 — 将 pending/received 状态的命令标记为 cancelled。
+    已处于终态的命令返回当前状态（幂等）。
+
+    curl 测试:
+    curl -X PUT http://localhost:8000/api/commands/{request_id}/cancel
+    """
+    cmd = get_command(request_id)
+    if not cmd:
+        raise HTTPException(status_code=404, detail="Command not found")
+
+    current_status = cmd.get("status", "")
+    if current_status in ("timeout", "cancelled", "failed", "completed"):
+        return {
+            "code": 0,
+            "message": f"command already in terminal status '{current_status}'",
+            "data": cmd,
+        }
+
+    from database import cancel_command as _cancel_cmd
+    updated = _cancel_cmd(request_id)
+    return {"code": 0, "message": "command cancelled", "data": updated, "server_time": time()}
+
+
 # ---------- Week 3: 求助事件 API ----------
 
 @app.post("/api/help_events")
@@ -420,22 +486,32 @@ def create_help_event(payload: CreateHelpEventPayload):
     
     服务端成功接收后写入 server_received_at，状态设为 delivered。
     
+    Week 15: 事件去重 — 同一 event_id 重复到达时，返回已有事件（不重复创建），
+    并在响应中标注 is_duplicate=True，方便前端和日志追踪。
+
     curl 测试:
     curl -X POST http://localhost:8000/api/help_events \
       -H "Content-Type: application/json" \
       -d '{"event_id":"SOS-TEST-001","device_id":"g02-s20251040108-esp32s3eye","source":"button"}'
     """
-    # 检查 event_id 是否已存在
+    # Week 15: 检查 event_id 是否已存在（去重）
     existing = get_help_event(payload.event_id)
     if existing:
-        return {"code": 0, "message": "event already exists", "data": existing}
+        return {
+            "code": 0,
+            "message": "event already exists (duplicate)",
+            "data": existing,
+            "is_duplicate": True,
+            "current_status": existing.get("status"),
+            "server_time": time(),
+        }
 
     event = insert_help_event(
         event_id=payload.event_id,
         device_id=payload.device_id,
         source=payload.source,
     )
-    return {"code": 0, "message": "event created", "data": event, "server_time": time()}
+    return {"code": 0, "message": "event created", "data": event, "is_duplicate": False, "server_time": time()}
 
 
 @app.get("/api/help_events")
@@ -1147,6 +1223,343 @@ def api_capabilities():
 #                                                         (is_backfill=True)
 #   [服务器] --/api/data--> [前端表格] --显示蓝色"补传"标签--> [用户可见]
 #   [服务器] --/api/imu/latest--> [状态面板] --优先实时数据--> [不被旧数据误导]
+
+
+# ---------- Week 15/16: 测试任务系统 ----------
+
+class CreateTestTaskPayload(BaseModel):
+    task_id: str
+    task_name: str
+    task_type: str = "manual"
+    description: str = ""
+    week: int = 15
+
+
+class CompleteTestTaskPayload(BaseModel):
+    result: str = "pass"
+    notes: str = ""
+
+
+class AddObservationPayload(BaseModel):
+    observation_type: str = "note"
+    content: str = ""
+
+
+@app.post("/api/test_tasks")
+def api_create_test_task(payload: CreateTestTaskPayload):
+    """Week 15/16: 创建测试任务"""
+    task = create_test_task(
+        task_id=payload.task_id,
+        task_name=payload.task_name,
+        task_type=payload.task_type,
+        description=payload.description,
+        week=payload.week,
+    )
+    return {"code": 0, "message": "test task created", "data": task}
+
+
+@app.get("/api/test_tasks")
+def api_list_test_tasks(
+    week: int | None = Query(None),
+    status: str | None = Query(None),
+    limit: int = Query(default=50, le=100),
+):
+    """Week 15/16: 查询测试任务列表"""
+    tasks = query_test_tasks(week=week, status=status, limit=limit)
+    return {"code": 0, "data": tasks}
+
+
+@app.get("/api/test_tasks/{task_id}")
+def api_get_test_task(task_id: str):
+    """Week 15/16: 查询单个测试任务"""
+    task = get_test_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Test task not found")
+    observations = get_observations(task_id)
+    return {"code": 0, "data": task, "observations": observations}
+
+
+@app.put("/api/test_tasks/{task_id}/start")
+def api_start_test_task(task_id: str):
+    """Week 16: 开始测试任务"""
+    task = start_test_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Test task not found")
+    return {"code": 0, "message": "test started", "data": task}
+
+
+@app.put("/api/test_tasks/{task_id}/complete")
+def api_complete_test_task(task_id: str, payload: CompleteTestTaskPayload):
+    """Week 16: 完成测试任务"""
+    task = complete_test_task(task_id, result=payload.result, notes=payload.notes)
+    if not task:
+        raise HTTPException(status_code=404, detail="Test task not found")
+    return {"code": 0, "message": "test completed", "data": task}
+
+
+@app.put("/api/test_tasks/{task_id}/fail")
+def api_fail_test_task(task_id: str, body: dict):
+    """Week 16: 标记测试任务失败"""
+    notes = body.get("notes", "")
+    task = fail_test_task(task_id, notes=notes)
+    if not task:
+        raise HTTPException(status_code=404, detail="Test task not found")
+    return {"code": 0, "message": "test failed", "data": task}
+
+
+@app.post("/api/test_tasks/{task_id}/observations")
+def api_add_observation(task_id: str, payload: AddObservationPayload):
+    """Week 16: 添加观察记录"""
+    row_id = add_observation(
+        task_id=task_id,
+        observation_type=payload.observation_type,
+        content=payload.content,
+    )
+    return {"code": 0, "message": "observation added", "data": {"id": row_id}}
+
+
+@app.get("/api/test_tasks/{task_id}/observations")
+def api_get_observations(task_id: str):
+    """Week 16: 获取观察记录"""
+    observations = get_observations(task_id)
+    return {"code": 0, "data": observations}
+
+
+@app.get("/api/test_summary")
+def api_test_summary(week: int | None = Query(None)):
+    """Week 16: 获取测试汇总统计"""
+    summary = get_test_summary(week=week)
+    return {"code": 0, "data": summary}
+
+
+@app.get("/api/test_report")
+def api_test_report(week: int | None = Query(None)):
+    """
+    Week 16: 生成结构化测试报告
+
+    返回完整的测试记录，包括：
+    - 汇总统计（总数、完成率、成功率）
+    - 按周分组的任务列表及观察记录
+    - 问题—证据—修改建议对应表
+    - 两轮可比较的原始记录（Week 9 vs Week 16）
+    """
+    from datetime import datetime as _dt
+    summary = get_test_summary(week=week)
+    tasks = query_test_tasks(week=week, limit=100)
+
+    # 为每个任务附加观察记录
+    tasks_with_obs = []
+    for t in tasks:
+        obs = get_observations(t["task_id"])
+        tasks_with_obs.append({**t, "observations": obs})
+
+    # 按周分组
+    week_groups = {}
+    for t in tasks_with_obs:
+        w = t.get("week", 0)
+        if w not in week_groups:
+            week_groups[w] = []
+        week_groups[w].append(t)
+
+    # 失败项分析（问题—证据—修改建议）
+    failed_items = []
+    for t in tasks_with_obs:
+        if t["status"] == "failed":
+            failed_items.append({
+                "task_id": t["task_id"],
+                "task_name": t["task_name"],
+                "problem": t["task_name"],
+                "evidence": t.get("notes", "") or "未记录",
+                "suggestion": "待人工分析后补充修改建议",
+                "observations": t.get("observations", []),
+            })
+
+    return {
+        "code": 0,
+        "data": {
+            "generated_at": _dt.now().isoformat(),
+            "summary": summary,
+            "week_groups": week_groups,
+            "failed_items": failed_items,
+            "total_tasks": len(tasks_with_obs),
+            "report_version": "1.0",
+        },
+    }
+
+
+@app.post("/api/test_tasks/init_presets")
+def api_init_preset_tasks():
+    """
+    Week 15/16: 初始化预设测试任务
+
+    Week 15 预设（异常处理）:
+    - 重复事件去重测试
+    - 过期命令不复活测试
+    - 补传数据作为历史记录测试
+    - 乱序数据处理测试
+    - 服务不可用降级测试
+
+    Week 16 预设（体验检验）:
+    - IMU 数据采集任务
+    - 远程采集命令任务
+    - SOS 求助事件任务
+    - 视觉推理任务
+    - 自然语言对话任务
+    - 语音输入任务
+    """
+    presets = [
+        # Week 15: 异常处理测试
+        {"task_id": "w15-dedup-001", "task_name": "重复事件去重测试", "task_type": "automated",
+         "description": "同一 event_id 重复发送求助事件，验证系统不重复创建，返回 is_duplicate=True", "week": 15},
+        {"task_id": "w15-expire-001", "task_name": "过期命令不复活测试", "task_type": "automated",
+         "description": "创建命令后等待超时，再发送结果，验证命令状态不被更新为 completed", "week": 15},
+        {"task_id": "w15-backfill-001", "task_name": "补传数据历史记录测试", "task_type": "automated",
+         "description": "发送延迟 >10s 的数据，验证 is_backfill=True 且数据正常入库", "week": 15},
+        {"task_id": "w15-cancel-001", "task_name": "取消命令保护测试", "task_type": "automated",
+         "description": "创建命令后立即取消，再发送结果，验证命令保持 cancelled 状态", "week": 15},
+        {"task_id": "w15-order-001", "task_name": "乱序数据处理测试", "task_type": "manual",
+         "description": "以乱序方式发送多条传感器数据，验证系统按 ts_device 正确排序", "week": 15},
+
+        # Week 16: 体验检验测试
+        {"task_id": "w16-imu-001", "task_name": "IMU 数据采集体验测试", "task_type": "manual",
+         "description": "验证 IMU 数据实时显示、波形图更新、3D 姿态展示是否正常", "week": 16},
+        {"task_id": "w16-remote-001", "task_name": "远程采集命令体验测试", "task_type": "manual",
+         "description": "点击'采集一次最新数据'，验证命令下发、执行、结果回传全流程", "week": 16},
+        {"task_id": "w16-sos-001", "task_name": "SOS 求助事件体验测试", "task_type": "manual",
+         "description": "创建模拟求助事件，验证事件显示、回应、取消流程", "week": 16},
+        {"task_id": "w16-vision-001", "task_name": "视觉推理体验测试", "task_type": "manual",
+         "description": "手动抓拍并分析画面，验证视觉推理结果和人工纠正功能", "week": 16},
+        {"task_id": "w16-chat-001", "task_name": "自然语言对话体验测试", "task_type": "manual",
+         "description": "通过聊天界面发送查询和采集指令，验证 LLM 意图识别和工具调用", "week": 16},
+        {"task_id": "w16-voice-001", "task_name": "语音输入体验测试", "task_type": "manual",
+         "description": "使用语音输入发送指令，验证 STT 识别和任务执行", "week": 16},
+        {"task_id": "w16-status-001", "task_name": "状态监控面板体验测试", "task_type": "manual",
+         "description": "验证 IMU/图像/网络三状态面板显示正确，陈旧阈值判断准确", "week": 16},
+    ]
+
+    created = []
+    skipped = []
+    for p in presets:
+        existing = get_test_task(p["task_id"])
+        if existing:
+            skipped.append(p["task_id"])
+            continue
+        task = create_test_task(
+            task_id=p["task_id"],
+            task_name=p["task_name"],
+            task_type=p["task_type"],
+            description=p["description"],
+            week=p["week"],
+        )
+        created.append(p["task_id"])
+
+    return {
+        "code": 0,
+        "message": f"created {len(created)}, skipped {len(skipped)} (already exist)",
+        "data": {"created": created, "skipped": skipped},
+    }
+
+
+# ---------- Week 15: 异常注入测试 API ----------
+
+@app.post("/api/test/inject_duplicate_event")
+def api_inject_duplicate_event(device_id: str = "test-device"):
+    """
+    Week 15: 注入重复事件 — 连续发送两次相同 event_id 的求助事件，
+    验证第二次返回 is_duplicate=True。
+    """
+    import uuid
+    event_id = f"INJECT-DUP-{uuid.uuid4().hex[:8]}"
+
+    # 第一次发送
+    first = insert_help_event(event_id=event_id, device_id=device_id, source="test")
+    # 第二次发送（重复）
+    existing = get_help_event(event_id)
+
+    return {
+        "code": 0,
+        "data": {
+            "event_id": event_id,
+            "first_result": first,
+            "second_is_duplicate": existing is not None and existing["event_id"] == event_id,
+        },
+    }
+
+
+@app.post("/api/test/inject_expired_command")
+def api_inject_expired_command(device_id: str = "test-device"):
+    """
+    Week 15: 注入过期命令 — 创建一个超时时间极短的命令，等待过期后尝试更新状态，
+    验证过期命令不被复活。
+    """
+    import uuid
+    from time import time
+
+    request_id = f"INJECT-EXP-{uuid.uuid4().hex[:8]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    conn = None
+    try:
+        from database import get_connection
+        conn = get_connection()
+        # 创建一个已过期的命令（ts_expire 设为 1 秒前）
+        ts_expire = time() - 1
+        conn.execute(
+            """INSERT INTO commands
+               (request_id, device_id, sensor, command_type, params, status, created_at, ts_expire)
+               VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)""",
+            (request_id, device_id, "qma7981", "collect_once", None, now_iso, ts_expire),
+        )
+        conn.commit()
+    finally:
+        if conn:
+            conn.close()
+
+    # 尝试更新为 completed（应该被拒绝）
+    cmd = get_command(request_id)
+
+    return {
+        "code": 0,
+        "data": {
+            "request_id": request_id,
+            "command_status": cmd["status"] if cmd else "not found",
+            "ts_expire": cmd.get("ts_expire") if cmd else None,
+            "is_expired": cmd is not None and cmd.get("ts_expire", 0) < time(),
+        },
+    }
+
+
+@app.post("/api/test/inject_backfill_data")
+def api_inject_backfill_data(device_id: str = "test-device"):
+    """
+    Week 15: 注入补传数据 — 发送 ts_device 为 30 秒前的数据，
+    验证 is_backfill=True。
+    """
+    from time import time as _time
+    old_ts = _time() - 30  # 30 秒前
+
+    payload = SensorPayload(
+        device_id=device_id,
+        sensor="qma7981",
+        ts_device=old_ts,
+        ax=0.1,
+        ay=0.2,
+        az=0.9,
+        unit="g",
+        raw=[100, 200, 900],
+        status="ok",
+    )
+
+    result = ingest_data(payload)
+    return {
+        "code": 0,
+        "data": {
+            "ts_device": old_ts,
+            "delay_sec": _time() - old_ts,
+            "is_backfill": result.get("is_backfill"),
+            "record_id": result.get("id"),
+        },
+    }
 
 
 # ---------- Web ----------

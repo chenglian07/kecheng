@@ -183,6 +183,52 @@ tr:hover td{background:#1a1d24}
   border-radius:6px;color:#ef4444;margin-left:6px;transition:all .2s;line-height:1}
 .stop-btn:hover{background:#2a0000;border-color:#ef4444}
 .chat-input button.loading{background:linear-gradient(135deg,#6b7280,#4b5563);pointer-events:none}
+
+/* ========== Week 16: 测试任务面板 ========== */
+.test-panel{background:#181b22;border:1px solid #2a2d35;border-radius:12px;margin-bottom:16px;overflow:hidden}
+.test-panel-header{display:flex;align-items:center;padding:12px 16px;border-bottom:1px solid #2a2d35;cursor:pointer;user-select:none}
+.test-panel-header:hover{background:#1e2128}
+.test-panel-header .tp-title{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px}
+.test-panel-header .tp-toggle{margin-left:auto;font-size:12px;color:#888;transition:transform .2s}
+.test-panel-header .tp-toggle.open{transform:rotate(180deg)}
+.test-panel-body{display:none;padding:0}
+.test-panel-body.open{display:block}
+.test-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px}
+@media(max-width:700px){.test-summary{grid-template-columns:repeat(2,1fr)}}
+.test-stat{background:#1e2128;border-radius:8px;padding:12px;text-align:center;border:1px solid #2a2d35}
+.test-stat .ts-value{font-size:24px;font-weight:700;font-family:"SF Mono",Monaco,monospace}
+.test-stat .ts-label{font-size:11px;color:#888;margin-top:4px}
+.test-stat.rate .ts-value{color:#4fc3f7}
+.test-stat.total .ts-value{color:#e0e0e0}
+.test-stat.pass .ts-value{color:#22c55e}
+.test-stat.fail .ts-value{color:#ef4444}
+.test-tabs{display:flex;gap:0;border-bottom:1px solid #2a2d35;padding:0 16px}
+.test-tab{padding:8px 16px;font-size:12px;font-weight:600;color:#888;cursor:pointer;border-bottom:2px solid transparent;transition:all .2s}
+.test-tab:hover{color:#e0e0e0}
+.test-tab.active{color:#4fc3f7;border-bottom-color:#4fc3f7}
+.test-task-list{max-height:400px;overflow-y:auto;padding:8px 16px}
+.test-task-item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid #1e2128;font-size:12px}
+.test-task-item:last-child{border-bottom:none}
+.test-task-item .tt-name{font-weight:600;color:#e0e0e0;flex:1}
+.test-task-item .tt-desc{font-size:11px;color:#666;margin-top:2px}
+.test-task-item .tt-type{font-size:10px;padding:2px 6px;border-radius:4px;background:#1e2128;color:#888}
+.test-task-item .tt-actions{display:flex;gap:6px}
+.test-task-item .tt-actions button{padding:3px 10px;border:none;border-radius:4px;font-size:11px;cursor:pointer;font-weight:600;transition:all .2s}
+.test-task-item .tt-actions button:hover{filter:brightness(1.15)}
+.tt-btn-start{background:#3b82f6;color:#fff}
+.tt-btn-pass{background:#22c55e;color:#000}
+.tt-btn-fail{background:#ef4444;color:#fff}
+.tt-status{display:inline-block;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:600;min-width:52px;text-align:center}
+.tt-status.pending{background:#2a2d35;color:#888}
+.tt-status.running{background:#1e3a5f;color:#60a5fa}
+.tt-status.completed{background:#1a3d1a;color:#4ade80}
+.tt-status.failed{background:#3b1a1a;color:#f87171}
+.test-obs{padding:8px 16px 16px;border-top:1px solid #2a2d35}
+.test-obs-title{font-size:12px;font-weight:600;color:#888;margin-bottom:8px}
+.test-obs-item{font-size:11px;color:#999;padding:4px 0;border-bottom:1px solid #1a1d24}
+.test-obs-item:last-child{border-bottom:none}
+.test-report-btn{margin:12px 16px;padding:8px 20px;border:1px solid #2a2d35;border-radius:8px;background:#1e2128;color:#e0e0e0;font-size:12px;cursor:pointer;transition:all .2s}
+.test-report-btn:hover{background:#2a2d35;border-color:#4fc3f7}
 </style>
 </head>
 <body>
@@ -1447,6 +1493,44 @@ function animateThree() {
 })();
 </script>
 
+<!-- ========== Week 16: 测试任务面板 ========== -->
+<div class="test-panel" id="testPanel">
+  <div class="test-panel-header" onclick="toggleTestPanel()">
+    <span class="tp-title">🧪 测试任务管理 <span style="font-size:10px;padding:2px 8px;border-radius:4px;background:#f0a500;color:#000;font-weight:700">Week 15/16</span></span>
+    <span class="tp-toggle" id="testPanelToggle">▼</span>
+  </div>
+  <div class="test-panel-body" id="testPanelBody">
+    <!-- 汇总统计 -->
+    <div class="test-summary" id="testSummary">
+      <div class="test-stat total"><div class="ts-value" id="tsTotal">--</div><div class="ts-label">总任务数</div></div>
+      <div class="test-stat pass"><div class="ts-value" id="tsCompleted">--</div><div class="ts-label">已完成</div></div>
+      <div class="test-stat fail"><div class="ts-value" id="tsFailed">--</div><div class="ts-label">失败</div></div>
+      <div class="test-stat rate"><div class="ts-value" id="tsRate">--%</div><div class="ts-label">完成率</div></div>
+    </div>
+    <!-- Week 标签 -->
+    <div class="test-tabs">
+      <div class="test-tab active" data-week="all" onclick="switchTestWeek('all')">全部</div>
+      <div class="test-tab" data-week="15" onclick="switchTestWeek('15')">Week 15</div>
+      <div class="test-tab" data-week="16" onclick="switchTestWeek('16')">Week 16</div>
+    </div>
+    <!-- 任务列表 -->
+    <div class="test-task-list" id="testTaskList">
+      <div class="em">加载中...</div>
+    </div>
+    <!-- 操作按钮 -->
+    <div style="padding:8px 16px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="test-report-btn" onclick="initPresetTasks()">📋 初始化预设任务</button>
+      <button class="test-report-btn" onclick="fetchTestTasks()">🔄 刷新</button>
+      <button class="test-report-btn" onclick="generateTestReport()">📊 生成测试报告</button>
+    </div>
+    <!-- 测试报告区域 -->
+    <div id="testReportArea" style="display:none;padding:12px 16px;border-top:1px solid #2a2d35">
+      <div style="font-size:13px;font-weight:600;color:#4fc3f7;margin-bottom:8px">📊 测试报告</div>
+      <div id="testReportContent" style="font-size:12px;color:#ccc;line-height:1.8;white-space:pre-wrap;font-family:'SF Mono',Monaco,monospace;background:#14161b;padding:12px;border-radius:8px;max-height:300px;overflow-y:auto"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Week 4: Chat UI (HTML 必须在 JS 之前，确保 DOM 元素存在) -->
 <button id="chatFab" class="chat-fab" title="自然语言助手">🤖</button>
 <div id="chatPanel" class="chat-panel">
@@ -1837,6 +1921,224 @@ function animateThree() {
 
   // 初始加载
   fetchCapabilities();
+})();
+</script>
+
+<!-- ========== Week 16: 测试任务面板 JS ========== -->
+<script>
+(function(){
+  var _testWeekFilter = 'all';
+  var _testTasks = [];
+
+  // 面板展开/折叠
+  window.toggleTestPanel = function() {
+    var body = document.getElementById('testPanelBody');
+    var toggle = document.getElementById('testPanelToggle');
+    var isOpen = body.classList.contains('open');
+    body.classList.toggle('open');
+    toggle.classList.toggle('open');
+    if (!isOpen) fetchTestTasks();
+  };
+
+  // 切换 Week 标签
+  window.switchTestWeek = function(week) {
+    _testWeekFilter = week;
+    document.querySelectorAll('.test-tab').forEach(function(t) {
+      t.classList.toggle('active', t.getAttribute('data-week') === week);
+    });
+    renderTestTasks();
+  };
+
+  // 获取测试任务列表
+  window.fetchTestTasks = function() {
+    Promise.all([
+      fetch('/api/test_tasks').then(function(r){return r.json()}),
+      fetch('/api/test_summary').then(function(r){return r.json()})
+    ]).then(function(results) {
+      var tasksResp = results[0];
+      var summaryResp = results[1];
+
+      if (tasksResp.code === 0) {
+        _testTasks = tasksResp.data || [];
+        renderTestTasks();
+      }
+      if (summaryResp.code === 0) {
+        var s = summaryResp.data;
+        document.getElementById('tsTotal').textContent = s.total;
+        document.getElementById('tsCompleted').textContent = s.completed;
+        document.getElementById('tsFailed').textContent = s.failed;
+        document.getElementById('tsRate').textContent = s.completion_rate + '%';
+      }
+    }).catch(function(err) {
+      console.error('[Week16] 获取测试任务失败:', err);
+    });
+  };
+
+  // 渲染任务列表
+  function renderTestTasks() {
+    var list = document.getElementById('testTaskList');
+    var filtered = _testTasks;
+    if (_testWeekFilter !== 'all') {
+      var weekNum = parseInt(_testWeekFilter);
+      filtered = _testTasks.filter(function(t){ return t.week === weekNum; });
+    }
+
+    if (filtered.length === 0) {
+      list.innerHTML = '<div class="em">暂无测试任务，点击"初始化预设任务"开始</div>';
+      return;
+    }
+
+    var html = '';
+    filtered.forEach(function(t) {
+      var statusClass = t.status || 'pending';
+      var statusLabel = {pending:'待开始', running:'进行中', completed:'已完成', failed:'失败'}[t.status] || t.status;
+      var typeLabel = t.task_type === 'automated' ? '自动' : '手动';
+
+      html += '<div class="test-task-item">';
+      html += '<div style="flex:1">';
+      html += '<div class="tt-name">' + t.task_name + '</div>';
+      html += '<div class="tt-desc">' + (t.description || '') + '</div>';
+      html += '</div>';
+      html += '<span class="tt-type">' + typeLabel + '</span>';
+      html += '<span class="tt-status ' + statusClass + '">' + statusLabel + '</span>';
+      html += '<div class="tt-actions">';
+
+      if (t.status === 'pending') {
+        html += '<button class="tt-btn-start" onclick="startTestTask(\'' + t.task_id + '\')">开始</button>';
+      }
+      if (t.status === 'running') {
+        html += '<button class="tt-btn-pass" onclick="completeTestTask(\'' + t.task_id + '\',\'pass\')">通过</button>';
+        html += '<button class="tt-btn-fail" onclick="completeTestTask(\'' + t.task_id + '\',\'fail\')">失败</button>';
+      }
+
+      html += '</div>';
+      html += '</div>';
+    });
+
+    list.innerHTML = html;
+  }
+
+  // 初始化预设任务
+  window.initPresetTasks = function() {
+    fetch('/api/test_tasks/init_presets', {method:'POST', headers:{'Content-Type':'application/json'}})
+      .then(function(r){return r.json()})
+      .then(function(d) {
+        if (d.code === 0) {
+          var created = d.data.created.length;
+          var skipped = d.data.skipped.length;
+          alert('预设任务初始化完成\n新建: ' + created + ' 个\n跳过(已存在): ' + skipped + ' 个');
+          fetchTestTasks();
+        }
+      })
+      .catch(function(err) { alert('初始化失败: ' + err); });
+  };
+
+  // 开始任务
+  window.startTestTask = function(taskId) {
+    fetch('/api/test_tasks/' + taskId + '/start', {method:'PUT', headers:{'Content-Type':'application/json'}})
+      .then(function(r){return r.json()})
+      .then(function(d) {
+        if (d.code === 0) fetchTestTasks();
+      })
+      .catch(function(err) { console.error(err); });
+  };
+
+  // 完成/失败任务
+  window.completeTestTask = function(taskId, result) {
+    var url = result === 'pass'
+      ? '/api/test_tasks/' + taskId + '/complete'
+      : '/api/test_tasks/' + taskId + '/fail';
+    var notes = prompt(result === 'pass' ? '测试通过备注（可选）:' : '失败原因（可选）:');
+    if (notes === null) return; // 取消
+
+    fetch(url, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({result: result, notes: notes})
+    })
+      .then(function(r){return r.json()})
+      .then(function(d) {
+        if (d.code === 0) fetchTestTasks();
+      })
+      .catch(function(err) { console.error(err); });
+  };
+
+  // 生成测试报告
+  window.generateTestReport = function() {
+    var summaryUrl = '/api/test_summary';
+    var tasksUrl = '/api/test_tasks';
+
+    Promise.all([
+      fetch(summaryUrl).then(function(r){return r.json()}),
+      fetch(tasksUrl).then(function(r){return r.json()})
+    ]).then(function(results) {
+      var summary = results[0].data;
+      var tasks = results[1].data;
+
+      var report = '═══════════════════════════════════════\n';
+      report += '  EgoLink 多模态交互系统 — 测试报告\n';
+      report += '  生成时间: ' + new Date().toLocaleString('zh-CN') + '\n';
+      report += '═══════════════════════════════════════\n\n';
+
+      // 汇总
+      report += '【汇总统计】\n';
+      report += '  总任务数:   ' + summary.total + '\n';
+      report += '  已完成:     ' + summary.completed + '\n';
+      report += '  失败:       ' + summary.failed + '\n';
+      report += '  进行中:     ' + summary.running + '\n';
+      report += '  待开始:     ' + summary.pending + '\n';
+      report += '  完成率:     ' + summary.completion_rate + '%\n';
+      report += '  成功率:     ' + summary.success_rate + '%\n\n';
+
+      // Week 15
+      var w15 = tasks.filter(function(t){return t.week===15});
+      if (w15.length > 0) {
+        report += '【Week 15 — 异常处理测试】\n';
+        w15.forEach(function(t) {
+          var icon = t.status==='completed'?'✅':t.status==='failed'?'❌':t.status==='running'?'🔄':'⏳';
+          report += '  ' + icon + ' ' + t.task_name + ' [' + t.status + ']\n';
+          if (t.notes) report += '     备注: ' + t.notes + '\n';
+        });
+        report += '\n';
+      }
+
+      // Week 16
+      var w16 = tasks.filter(function(t){return t.week===16});
+      if (w16.length > 0) {
+        report += '【Week 16 — 体验检验测试】\n';
+        w16.forEach(function(t) {
+          var icon = t.status==='completed'?'✅':t.status==='failed'?'❌':t.status==='running'?'🔄':'⏳';
+          report += '  ' + icon + ' ' + t.task_name + ' [' + t.status + ']\n';
+          if (t.notes) report += '     备注: ' + t.notes + '\n';
+        });
+        report += '\n';
+      }
+
+      report += '═══════════════════════════════════════\n';
+      report += '  问题—证据—修改建议对应表\n';
+      report += '═══════════════════════════════════════\n';
+
+      var failedTasks = tasks.filter(function(t){return t.status==='failed'});
+      if (failedTasks.length > 0) {
+        report += '\n【失败项分析】\n';
+        failedTasks.forEach(function(t) {
+          report += '  问题: ' + t.task_name + '\n';
+          report += '  证据: ' + (t.notes || '未记录') + '\n';
+          report += '  建议: 待人工分析后补充修改建议\n\n';
+        });
+      } else {
+        report += '\n  暂无失败项\n';
+      }
+
+      document.getElementById('testReportContent').textContent = report;
+      document.getElementById('testReportArea').style.display = 'block';
+    }).catch(function(err) {
+      alert('生成报告失败: ' + err);
+    });
+  };
+
+  // 页面加载时获取一次
+  fetchTestTasks();
 })();
 </script>
 </body>

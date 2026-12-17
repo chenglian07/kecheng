@@ -137,6 +137,31 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_to_task ON test_observations(task_id)
     """)
 
+    # Week 12: 用户偏好与反馈记录表
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            pref_key        TEXT NOT NULL,
+            pref_value      TEXT,
+            created_at      TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_up_key ON user_preferences(pref_key)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_feedback (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback_type   TEXT NOT NULL,
+            action          TEXT NOT NULL,
+            detail          TEXT,
+            created_at      TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_uf_type ON user_feedback(feedback_type)
+    """)
+
     conn.commit()
     conn.close()
 
@@ -858,4 +883,115 @@ def get_test_summary(week: int | None = None) -> dict:
         "running": running,
         "completion_rate": round(completion_rate, 1),
         "success_rate": round(success_rate, 1),
+    }
+
+
+# ========== Week 12: 用户偏好与反馈记录 ==========
+
+def set_preference(key: str, value: str) -> dict:
+    """设置用户偏好（存在则更新，不存在则插入）"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    existing = conn.execute(
+        "SELECT id FROM user_preferences WHERE pref_key = ?", (key,)
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE user_preferences SET pref_value = ?, created_at = ? WHERE pref_key = ?",
+            (value, now, key),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO user_preferences (pref_key, pref_value, created_at) VALUES (?, ?, ?)",
+            (key, value, now),
+        )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM user_preferences WHERE pref_key = ?", (key,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def get_preference(key: str) -> dict | None:
+    """查询单个用户偏好"""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT * FROM user_preferences WHERE pref_key = ?", (key,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_all_preferences() -> list[dict]:
+    """查询所有用户偏好"""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT * FROM user_preferences ORDER BY created_at DESC"
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def delete_preference(key: str) -> bool:
+    """删除用户偏好（恢复默认）"""
+    conn = get_connection()
+    conn.execute(
+        "DELETE FROM user_preferences WHERE pref_key = ?", (key,)
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
+def add_feedback(feedback_type: str, action: str, detail: str = "") -> int:
+    """记录一条用户反馈"""
+    now = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO user_feedback (feedback_type, action, detail, created_at) VALUES (?, ?, ?, ?)",
+        (feedback_type, action, detail, now),
+    )
+    conn.commit()
+    row_id = cursor.lastrowid
+    conn.close()
+    return row_id
+
+
+def get_feedback_stats(feedback_type: str | None = None) -> dict:
+    """
+    Week 12: 统计用户反馈，用于对比修改前后的提醒行为。
+    返回各 action 的出现次数，以及按时间段的对比。
+    """
+    conn = get_connection()
+    where = "WHERE feedback_type = ?" if feedback_type else ""
+    params = [feedback_type] if feedback_type else []
+
+    # 各 action 计数
+    rows = conn.execute(
+        f"""SELECT action, COUNT(*) as cnt FROM user_feedback
+            {where}
+            GROUP BY action""",
+        params,
+    ).fetchall()
+    action_counts = {r["action"]: r["cnt"] for r in rows}
+
+    # 总反馈数
+    total = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM user_feedback {where}", params
+    ).fetchone()["cnt"]
+
+    # 最近的反馈记录（用于对比）
+    recent = conn.execute(
+        f"""SELECT * FROM user_feedback
+            {where}
+            ORDER BY created_at DESC LIMIT 20""",
+        params,
+    ).fetchall()
+
+    conn.close()
+    return {
+        "total": total,
+        "action_counts": action_counts,
+        "recent": [dict(r) for r in recent],
     }

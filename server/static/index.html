@@ -285,6 +285,16 @@ tr:hover td{background:#1a1d24}
   </div>
 </div>
 
+<!-- Week 12: 用户反馈统计 -->
+<div class="cd" style="margin-bottom:16px">
+<div class="ch"><span class="ic">🔔</span>主动提醒反馈统计<span class="mt">Week 12 - 纠错影响后续提醒</span>
+<button style="margin-left:8px;font-size:11px;padding:3px 10px;background:#1e2128;color:#4fc3f7;border:1px solid #2a2d35;border-radius:4px;cursor:pointer" onclick="fetchFeedbackStats()">🔄 刷新</button>
+</div>
+<div style="padding:12px 16px;display:flex;gap:12px;flex-wrap:wrap" id="feedbackStatsArea">
+<div class="em">加载中...</div>
+</div>
+</div>
+
 <div class="g2">
 <div class="cd"><div class="ch"><span class="ic">📡</span>远程采集控制<span class="mt">Week 2</span></div>
 <div class="cs"><button class="bc" id="btnCollect" onclick="collectOnce()">🎯 采集一次最新数据</button><div style="font-size:11px;color:#555;text-align:right;padding:4px 0;margin-top:12px" id="lastUpdate"></div></div></div>
@@ -369,7 +379,7 @@ tr:hover td{background:#1a1d24}
       <div style="margin-top:8px">
         <button onclick="inquiryConfirmYes()" style="font-size:12px;padding:4px 12px;background:#d63031;color:#fff;border:none;border-radius:4px;cursor:pointer;margin-right:8px">重新采集</button>
         <button onclick="inquiryConfirmNo()" style="font-size:12px;padding:4px 12px;background:#636e72;color:#fff;border:none;border-radius:4px;cursor:pointer;margin-right:8px">忽略</button>
-        <button onclick="inquiryConfirmMute()" style="font-size:12px;padding:4px 12px;background:#0984e3;color:#fff;border:none;border-radius:4px;cursor:pointer" title="5分钟内不再提醒">🔇 这次不用提醒</button>
+        <button onclick="inquiryConfirmMute()" style="font-size:12px;padding:4px 12px;background:#0984e3;color:#fff;border:none;border-radius:4px;cursor:pointer" title="5分钟后再次提醒">⏰ 稍后提醒</button>
       </div>
     </div>
     <!-- Week 8: 人工纠正入口 -->
@@ -1368,6 +1378,8 @@ function animateThree() {
         visionLabel.textContent=newLabel+' (已纠正)';
         visionLabel.style.background=labelColors[newLabel]||'#dfe6e9';
         visionLabel.style.color=(newLabel==='可用')?'#fff':'#333';
+        // Week 12: 记录纠正反馈
+        _recordFeedback('correct', '人工纠正标签为: '+newLabel);
       }else{
         alert('纠正失败: '+(b.message||'未知错误'));
       }
@@ -1410,10 +1422,48 @@ function animateThree() {
     }, 500);
   }
 
-  // 用户点击"重新采集"
+  // Week 12: 记录用户反馈到后端（持久化，供后续对比统计）
+  function _recordFeedback(action, detail) {
+    fetch('/api/feedback', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({feedback_type: 'reminder', action: action, detail: detail || ''})
+    }).then(function(r){return r.json();})
+      .then(function(b){ if(b.code===0){ console.log('[Week12] 已记录反馈: '+action); } })
+      .catch(function(e){ console.log('[Week12] 反馈记录失败: '+e.message); });
+  }
+
+  // Week 12: 保存静默偏好到后端（持久化）
+  function _saveMutePreference(mutedUntil) {
+    fetch('/api/preferences', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({key: 'reminder_muted_until', value: String(mutedUntil)})
+    }).catch(function(e){ console.log('[Week12] 偏好保存失败: '+e.message); });
+  }
+
+  // Week 12: 从后端加载静默偏好（页面刷新后仍生效）
+  function _loadMutePreference() {
+    fetch('/api/preferences/reminder_muted_until')
+      .then(function(r){return r.json();})
+      .then(function(b){
+        if(b.code===0 && b.data && b.data.pref_value){
+          var savedUntil = parseInt(b.data.pref_value, 10);
+          if(!isNaN(savedUntil) && savedUntil > Date.now()){
+            _userMutedUntil = savedUntil;
+            _updateRestoreBtn();
+            console.log('[Week12] 已从后端恢复静默状态，直到 ' + new Date(savedUntil).toLocaleTimeString('zh-CN', {hour12:false}));
+          }
+        }
+      })
+      .catch(function(e){ console.log('[Week12] 偏好加载失败: '+e.message); });
+  }
+
+  // 用户点击"重新采集"（确认）
   window.inquiryConfirmYes = function() {
     console.log('[Week9] 用户选择重新采集');
     document.getElementById('visionInquiry').style.display = 'none';
+    _recordFeedback('confirm', '选择重新采集');
     triggerCapture();
   };
 
@@ -1421,6 +1471,7 @@ function animateThree() {
   window.inquiryConfirmNo = function() {
     console.log('[Week9] 用户选择忽略，进入冷却期');
     document.getElementById('visionInquiry').style.display = 'none';
+    _recordFeedback('ignore', '忽略本次提醒');
   };
 
   // Week 12: 用户偏好记忆 — 静默截止时间戳
@@ -1455,7 +1506,7 @@ function animateThree() {
     };
   };
 
-  // Week 12: 用户点击"这次不用提醒" — 静默 5 分钟
+  // Week 12: 用户点击"稍后提醒" — 静默 5 分钟（snooze）
   window.inquiryConfirmMute = function() {
     var now = Date.now();
     _userMutedUntil = now + MUTE_DURATION;
@@ -1463,7 +1514,9 @@ function animateThree() {
     var timeStr = muteUntilTime.toLocaleTimeString('zh-CN', {hour12: false});
     document.getElementById('visionInquiry').style.display = 'none';
     _updateRestoreBtn();
-    console.log('[Week12] 用户选择了静默 5 分钟，直到 ' + timeStr + ' 不再提醒');
+    _recordFeedback('snooze', '稍后提醒，静默至 ' + timeStr);
+    _saveMutePreference(_userMutedUntil);
+    console.log('[Week12] 用户选择了稍后提醒，直到 ' + timeStr + ' 不再提醒');
     // 在状态面板也显示静默状态
     var imgDetail = document.getElementById('statusImageDetail');
     if (imgDetail) {
@@ -1476,6 +1529,10 @@ function animateThree() {
     _userMutedUntil = 0;
     _lastInquiryTime = 0;  // 同时重置冷却，让下次低分立刻可以提醒
     _updateRestoreBtn();
+    _recordFeedback('restore_default', '恢复默认提醒设置');
+    // 删除后端静默偏好
+    fetch('/api/preferences/reminder_muted_until', {method: 'DELETE'})
+      .catch(function(e){ console.log('[Week12] 偏好删除失败: '+e.message); });
     console.log('[Week12] 用户恢复了默认提醒设置，主动询问已重新启用');
   };
 
@@ -1490,6 +1547,38 @@ function animateThree() {
     }
     _originalWeek9Inquiry(label, score);
   };
+
+  // Week 12: 页面加载时恢复静默偏好
+  _loadMutePreference();
+
+  // Week 12: 获取并展示反馈统计（对比修改前后的提醒行为）
+  window.fetchFeedbackStats = function() {
+    fetch('/api/feedback/stats?feedback_type=reminder')
+      .then(function(r){return r.json();})
+      .then(function(b){
+        if(b.code!==0){return;}
+        var stats = b.data || {};
+        var counts = stats.action_counts || {};
+        var labels = {
+          'confirm': '✅ 确认(重新采集)',
+          'correct': '📝 纠正',
+          'ignore': '🚫 忽略',
+          'snooze': '⏰ 稍后提醒',
+          'restore_default': '🔔 恢复默认'
+        };
+        var area = document.getElementById('feedbackStatsArea');
+        if(!area){return;}
+        var html = '<div style="font-size:12px;color:#888;width:100%;margin-bottom:4px">累计反馈: <b style="color:#4fc3f7">'+(stats.total||0)+'</b> 次</div>';
+        Object.keys(labels).forEach(function(key){
+          html += '<div style="background:#1e2128;border:1px solid #2a2d35;border-radius:8px;padding:10px 14px;text-align:center">'+
+                  '<div style="font-size:20px;font-weight:700;color:#4fc3f7">'+(counts[key]||0)+'</div>'+
+                  '<div style="font-size:11px;color:#888;margin-top:2px">'+labels[key]+'</div></div>';
+        });
+        area.innerHTML = html;
+      })
+      .catch(function(e){ console.log('[Week12] 反馈统计获取失败: '+e.message); });
+  };
+  fetchFeedbackStats();
 })();
 </script>
 

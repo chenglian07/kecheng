@@ -279,40 +279,70 @@ _TOOL_DISPATCH = {
 
 
 # ---------------------------------------------------------------------------
-# Week 11: 多源上下文获取
+# Week 11: 三层上下文架构（原始观测 → 派生状态 → 交互决策）
 # ---------------------------------------------------------------------------
 
 STALE_THRESHOLD_SEC = 30  # 数据陈旧阈值（秒）
 
-def _get_multi_source_context() -> dict:
+# ========== Layer 1: 原始观测 ==========
+
+def _get_raw_observations() -> dict:
     """
-    Week 11: 获取多源证据上下文，用于注入到 System Prompt。
+    Layer 1: 获取原始观测数据（Raw Observations）
+    
+    直接从数据库查询最新的 IMU 传感器记录和图像记录，
+    不做任何状态判断或规则推导，仅返回原始数据。
+    
+    返回:
+        {
+            "imu_raw": {"ts_server": "...", "ax": 0.1, "ay": 0.2, "az": 0.9, ...} | None,
+            "image_raw": {"created_at": "...", "vision_label": "...", "vision_score": 0.8, ...} | None
+        }
+    """
+    imu_records = query_recent(limit=1)
+    imu_raw = imu_records[0] if imu_records else None
+    
+    image_record = get_latest_image(status="success")
+    image_raw = image_record if image_record else None
+    
+    return {
+        "imu_raw": imu_raw,
+        "image_raw": image_raw,
+    }
+
+
+# ========== Layer 2: 派生状态 ==========
+
+def _derive_state(raw_obs: dict) -> dict:
+    """
+    Layer 2: 从原始观测派生状态（Derived State）
+    
+    基于原始数据计算各数据源的状态（success/stale/unknown）、
+    数据年龄、视觉标签等。不依赖任何交互规则。
     
     返回:
         {
             "imu": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123},
-            "image": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123, "vision_label": "可用|遮挡|..."}
+            "image": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123, "vision_label": "..."}
         }
     """
-    now = datetime.utcnow()  # 使用 UTC 时间，与 ts_server 的 +00:00 对齐
-    context = {
+    now = datetime.utcnow()
+    derived = {
         "imu": {"status": "unknown", "last_update": None, "age_sec": None},
         "image": {"status": "unknown", "last_update": None, "age_sec": None, "vision_label": None}
     }
     
-    # 获取 IMU 最新状态
-    imu_records = query_recent(limit=1)
-    if imu_records:
-        rec = imu_records[0]
-        ts_server_str = rec.get("ts_server", "")
+    # IMU 状态派生
+    imu_raw = raw_obs.get("imu_raw")
+    if imu_raw:
+        ts_server_str = imu_raw.get("ts_server", "")
         if ts_server_str:
             try:
                 ts_server = datetime.fromisoformat(ts_server_str.replace("Z", "+00:00"))
-                # 去掉时区信息，统一按 UTC 比较
                 ts_server = ts_server.replace(tzinfo=None)
                 age_sec = (now - ts_server).total_seconds()
                 status = "success" if age_sec <= STALE_THRESHOLD_SEC else "stale"
-                context["imu"] = {
+                derived["imu"] = {
                     "status": status,
                     "last_update": ts_server_str,
                     "age_sec": round(age_sec, 1)
@@ -320,34 +350,42 @@ def _get_multi_source_context() -> dict:
             except Exception:
                 pass
     
-    # 获取图像最新状态
-    image_record = get_latest_image(status="success")
-    if image_record:
-        created_at_str = image_record.get("created_at", "")
+    # 图像状态派生
+    image_raw = raw_obs.get("image_raw")
+    if image_raw:
+        created_at_str = image_raw.get("created_at", "")
         if created_at_str:
             try:
                 created_at = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
                 created_at = created_at.replace(tzinfo=None)
                 age_sec = (now - created_at).total_seconds()
                 status = "success" if age_sec <= STALE_THRESHOLD_SEC else "stale"
-                context["image"] = {
+                derived["image"] = {
                     "status": status,
                     "last_update": created_at_str,
                     "age_sec": round(age_sec, 1),
-                    "vision_label": image_record.get("vision_label")
+                    "vision_label": image_raw.get("vision_label")
                 }
             except Exception:
                 pass
     
-    return context
+    return derived
 
 
-def _format_context_for_prompt(context: dict) -> str:
+# ========== Layer 3: 交互决策 ==========
+
+def _make_interaction_decision(derived_state: dict) -> str:
     """
-    Week 11: 将多源上下文格式化为 System Prompt 中的文本。
+    Layer 3: 基于派生状态生成交互决策规则（Interaction Decision）
+    
+    将派生状态转化为 System Prompt 中的决策规则文本，
+    指导 Agent 如何根据当前状态与用户交互。
+    
+    返回:
+        格式化的决策规则文本（注入到 System Prompt）
     """
-    imu = context["imu"]
-    image = context["image"]
+    imu = derived_state["imu"]
+    image = derived_state["image"]
     
     imu_status_map = {
         "success": "✅ 正常（数据新鲜）",
@@ -404,6 +442,39 @@ def _format_context_for_prompt(context: dict) -> str:
     lines.append("")
     
     return "\n".join(lines)
+
+
+# ========== 对外接口（保持向后兼容） ==========
+
+def _get_multi_source_context() -> dict:
+    """
+    Week 11: 获取多源证据上下文（三层架构封装）
+    
+    内部流程:
+        Layer 1: _get_raw_observations() → 原始观测
+        Layer 2: _derive_state() → 派生状态
+    
+    返回:
+        {
+            "imu": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123},
+            "image": {"status": "success|stale|unknown", "last_update": "...", "age_sec": 123, "vision_label": "..."}
+        }
+    """
+    raw_obs = _get_raw_observations()
+    return _derive_state(raw_obs)
+
+
+def _format_context_for_prompt(context: dict) -> str:
+    """
+    Week 11: 将多源上下文格式化为 System Prompt 中的文本（三层架构封装）
+    
+    内部流程:
+        Layer 3: _make_interaction_decision() → 交互决策规则
+    
+    返回:
+        格式化的决策规则文本
+    """
+    return _make_interaction_decision(context)
 
 
 # ---------------------------------------------------------------------------

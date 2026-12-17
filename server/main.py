@@ -41,6 +41,9 @@ from database import (
     create_test_task, start_test_task, complete_test_task, fail_test_task,
     get_test_task, query_test_tasks, add_observation, get_observations,
     get_test_summary,
+    # Week 12: 用户偏好与反馈
+    set_preference, get_preference, get_all_preferences, delete_preference,
+    add_feedback, get_feedback_stats,
 )
 import uuid as _uuid
 
@@ -1141,11 +1144,11 @@ def api_capabilities():
         },
         {
             "name": "主动询问与偏好记忆",
-            "location": "浏览器前端",
-            "location_tag": "browser",
+            "location": "浏览器前端 + 服务器",
+            "location_tag": "browser+server",
             "mode": "local",
             "local_fallback": True,
-            "description": "Week 9+12: 低分警报 + 静默/恢复默认（纯前端逻辑）",
+            "description": "Week 9+12: 低分警报 + 确认/忽略/稍后/恢复默认 + 偏好持久化与反馈统计（前后端协同）",
         },
     ]
 
@@ -1560,6 +1563,109 @@ def api_inject_backfill_data(device_id: str = "test-device"):
             "record_id": result.get("id"),
         },
     }
+
+
+# ---------- Week 12: 用户偏好与反馈 API ----------
+
+class SetPreferencePayload(BaseModel):
+    key: str
+    value: str
+
+
+class AddFeedbackPayload(BaseModel):
+    feedback_type: str = "reminder"  # "reminder" = 主动提醒相关
+    action: str                       # "confirm" | "correct" | "ignore" | "snooze" | "restore_default"
+    detail: str = ""
+
+
+@app.get("/api/preferences")
+def api_get_preferences():
+    """
+    Week 12: 获取所有用户偏好。
+
+    curl 测试:
+    curl http://localhost:8000/api/preferences
+    """
+    prefs = get_all_preferences()
+    return {"code": 0, "data": prefs}
+
+
+@app.get("/api/preferences/{key}")
+def api_get_preference(key: str):
+    """
+    Week 12: 查询单个用户偏好。
+
+    curl 测试:
+    curl http://localhost:8000/api/preferences/reminder_muted
+    """
+    pref = get_preference(key)
+    if not pref:
+        return {"code": 0, "data": None, "message": "preference not set"}
+    return {"code": 0, "data": pref}
+
+
+@app.put("/api/preferences")
+def api_set_preference(payload: SetPreferencePayload):
+    """
+    Week 12: 设置用户偏好（存在则更新，不存在则创建）。
+
+    curl 测试:
+    curl -X PUT http://localhost:8000/api/preferences \
+      -H "Content-Type: application/json" \
+      -d '{"key":"reminder_muted","value":"true"}'
+    """
+    pref = set_preference(payload.key, payload.value)
+    return {"code": 0, "message": "preference saved", "data": pref}
+
+
+@app.delete("/api/preferences/{key}")
+def api_delete_preference(key: str):
+    """
+    Week 12: 删除用户偏好（恢复默认）。
+
+    curl 测试:
+    curl -X DELETE http://localhost:8000/api/preferences/reminder_muted
+    """
+    delete_preference(key)
+    return {"code": 0, "message": "preference reset to default", "data": {"key": key}}
+
+
+@app.post("/api/feedback")
+def api_add_feedback(payload: AddFeedbackPayload):
+    """
+    Week 12: 记录一条用户反馈。
+
+    用户对主动提醒的反馈动作：
+      - confirm: 确认（重新采集）
+      - correct: 纠正（人工纠正标签）
+      - ignore: 忽略
+      - snooze: 稍后提醒
+      - restore_default: 恢复默认
+
+    curl 测试:
+    curl -X POST http://localhost:8000/api/feedback \
+      -H "Content-Type: application/json" \
+      -d '{"feedback_type":"reminder","action":"snooze","detail":"5分钟后提醒"}'
+    """
+    row_id = add_feedback(
+        feedback_type=payload.feedback_type,
+        action=payload.action,
+        detail=payload.detail,
+    )
+    return {"code": 0, "message": "feedback recorded", "data": {"id": row_id}}
+
+
+@app.get("/api/feedback/stats")
+def api_feedback_stats(feedback_type: str | None = Query(None)):
+    """
+    Week 12: 获取反馈统计（用于对比修改前后的重复提醒次数）。
+
+    curl 测试:
+    curl http://localhost:8000/api/feedback/stats
+    curl "http://localhost:8000/api/feedback/stats?feedback_type=reminder"
+    """
+    stats = get_feedback_stats(feedback_type=feedback_type)
+    return {"code": 0, "data": stats}
 
 
 # ---------- Web ----------

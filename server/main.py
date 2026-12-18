@@ -173,6 +173,7 @@ class SensorPayload(BaseModel):
     raw: list[int] = Field(default_factory=lambda: [0, 0, 0])
     status: str = "ok"
     request_id: str | None = None  # Week 2: 关联远程采集命令
+    is_backfill: bool | None = None  # Week 14: 固件显式标记是否补传
 
 
 class CreateCommandPayload(BaseModel):
@@ -279,19 +280,21 @@ def ingest_data(payload: SensorPayload):
     """
     接收传感器数据并存入数据库
 
-    Week 14: 自动检测补传数据 — 比较 ts_server（服务器接收时间）与 ts_device（设备端时间戳），
-    若差值 > 10 秒，标记 is_backfill=True，说明这是断网后补传的旧数据。
+    Week 14: 补传数据标记 — 由固件在断网补传时显式上报 is_backfill=true，
+    后端据此标记历史数据；实时上报 is_backfill=false。
+    （固件 ts_device 为设备相对时间 esp_timer，不能用服务器时间差值判断补传）
 
     Week 15: 过期命令检查 — 如果关联的命令已过期/取消，数据仍入库作为历史记录，
     但不更新命令状态为 completed。重复数据也正常入库（保留原始观测）。
     """
     from time import time as _time_now
     ts_server_epoch = _time_now()
-    delay_sec = ts_server_epoch - payload.ts_device
-    is_backfill = delay_sec > 10.0
+
+    # Week 14 修复: 补传判断以固件显式标记为准，不再用 ts_server - ts_device（单位不一致）
+    is_backfill = bool(payload.is_backfill) if payload.is_backfill is not None else False
 
     backfill_tag = " [BACKFILL]" if is_backfill else ""
-    print(f"[INGEST{backfill_tag}] device={payload.device_id} ax={payload.ax:.4f} ay={payload.ay:.4f} az={payload.az:.4f} ts={payload.ts_device:.3f} delay={delay_sec:.1f}s")
+    print(f"[INGEST{backfill_tag}] device={payload.device_id} ax={payload.ax:.4f} ay={payload.ay:.4f} az={payload.az:.4f} ts={payload.ts_device:.3f}")
 
     raw = payload.raw if payload.raw else [0, 0, 0]
     row_id = insert_sensor_record(

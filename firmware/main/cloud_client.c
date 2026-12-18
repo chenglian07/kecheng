@@ -105,9 +105,9 @@ static void ring_buf_pop_oldest(void)
 
 /* ---------- IMU 上传到本地 /api/ingest ---------- */
 
-static esp_err_t upload_sample_with_ts(const qma7981_accel_t *accel, double ts_device)
+static esp_err_t upload_sample_with_ts(const qma7981_accel_t *accel, double ts_device, bool is_backfill)
 {
-    char json[320];
+    char json[340];
     snprintf(json, sizeof(json),
         "{\"device_id\":\"%s\","
         "\"sensor\":\"qma7981\","
@@ -115,10 +115,12 @@ static esp_err_t upload_sample_with_ts(const qma7981_accel_t *accel, double ts_d
         "\"ax\":%.4f,\"ay\":%.4f,\"az\":%.4f,"
         "\"unit\":\"g\","
         "\"raw\":[%d,%d,%d],"
-        "\"status\":\"ok\"}",
+        "\"status\":\"ok\","
+        "\"is_backfill\":%s}",
         DEVICE_ID, ts_device,
         (double)accel->ax, (double)accel->ay, (double)accel->az,
-        accel->raw_x, accel->raw_y, accel->raw_z);
+        accel->raw_x, accel->raw_y, accel->raw_z,
+        is_backfill ? "true" : "false");
 
     char url[160];
     snprintf(url, sizeof(url), "%s/api/ingest", SERVER_BASE_URL);
@@ -129,7 +131,7 @@ static esp_err_t upload_sample_with_ts(const qma7981_accel_t *accel, double ts_d
 static esp_err_t upload_sample_local(const qma7981_accel_t *accel)
 {
     double ts_device = (double)esp_timer_get_time() / 1.0e6;
-    return upload_sample_with_ts(accel, ts_device);
+    return upload_sample_with_ts(accel, ts_device, false);
 }
 
 /* ---------- Week 14: 补传缓冲区中的旧数据 ---------- */
@@ -146,8 +148,8 @@ static void flush_ring_buffer(void)
 
         if (!has_data) break;
 
-        /* 用原始 ts_device 补传 */
-        esp_err_t ret = upload_sample_with_ts(&entry.accel, entry.ts_device);
+        /* 用原始 ts_device 补传，并显式标记 is_backfill=true */
+        esp_err_t ret = upload_sample_with_ts(&entry.accel, entry.ts_device, true);
         if (ret != ESP_OK) {
             ESP_LOGW(TAG, "[Week14] Backfill upload failed (ts=%.3f): %s, stop flushing",
                      entry.ts_device, esp_err_to_name(ret));

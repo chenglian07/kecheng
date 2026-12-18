@@ -1,21 +1,25 @@
 """
-Week 8: 视觉推理与反馈 — Vision Agent 模块
+Week 8 + Week 13: 视觉推理与反馈 — Vision Agent 模块
 
 功能：
   - 基于 OpenAI SDK（兼容 GPT-4o / 通义千问 VL 等视觉大模型）
-  - 接收图片文件路径，调用视觉大模型进行画面质量分析
-  - 保底任务：判断画面是否可用（可用 / 遮挡 / 过暗 / 模糊）
+  - 接收图片文件路径，调用视觉模型进行画面质量分析
+  - 保底任务：判断画面是否可用（可用 / 遮挡 / 过暗 / 过曝 / 模糊）
   - 返回结构化结果：label, score, reasoning
 
 环境变量：
-  OPENAI_API_KEY   — 可选（如未设置，自动进入 Mock 模式）
+  OPENAI_API_KEY   — 可选（如未设置，自动进入目标端本地推理模式）
   OPENAI_BASE_URL  — 可选（复用 llm_agent 的配置）
   VISION_MODEL     — 可选，视觉模型名（默认 gpt-4o）
 
-Mock 模式：
-  - 当 OPENAI_API_KEY 未设置时，自动启用本地模拟推理
-  - 模拟 1-2 秒延迟，随机返回画面状态
-  - model 字段标记为 "mock-vision-v1 (本地模拟)"
+Week 13: 目标端本地推理（近端边缘主机，不依赖外网）
+  - 当 OPENAI_API_KEY 未设置时，启用目标端本地推理 local-cv-v1
+  - 用 Pillow 对图片做真实图像统计分析（平均亮度/暗像素占比/边缘方差），
+    确定性地判断画面质量，可复现、不随机
+  - 满足 Week 13「至少一条目标端真实推理接入记录」，
+    关闭外网后本地推理与反馈仍可用
+  - model 字段标记为 "local-cv-v1 (目标端本地推理)"
+  - 有 API Key 时升级为云端视觉大模型，model 字段记录实际模型名
 
 防呆设计：
   - Prompt 明确禁止模型输出精确地理位置或人身安全判断
@@ -26,9 +30,7 @@ Mock 模式：
 import base64
 import json
 import os
-import random
 import sys
-import time
 
 # 确保可以 import database
 sys.path.insert(0, os.path.dirname(__file__))
@@ -47,38 +49,108 @@ def _is_mock_mode() -> bool:
     return not api_key
 
 
-def _mock_analyze(image_path: str) -> dict:
-    """
-    Mock 模式：本地模拟视觉推理。
-    模拟 1-2 秒延迟，随机返回画面状态。
-    """
-    # 模拟网络延迟 1-2 秒
-    delay = random.uniform(1.0, 2.0)
-    time.sleep(delay)
+def _resolve_path(image_path: str) -> str:
+    """将 URL 路径或相对路径解析为绝对文件路径"""
+    if image_path.startswith("/static/"):
+        filename = os.path.basename(image_path)
+        uploads_dir = os.path.join(
+            os.path.dirname(__file__), "static", "uploads"
+        )
+        return os.path.join(uploads_dir, filename)
+    if os.path.isabs(image_path):
+        return image_path
+    return image_path
 
-    # 模拟 3 种结果
-    mock_results = [
-        {
-            "label": "可用",
-            "score": 0.85,
-            "reasoning": "当前画面光线充足，可正常识别",
-        },
-        {
-            "label": "过暗",
-            "score": 0.35,
-            "reasoning": "画面整体偏暗，疑似环境光线不足",
-        },
-        {
-            "label": "遮挡",
-            "score": 0.20,
-            "reasoning": "画面大部分为黑色，疑似镜头被遮挡",
-        },
-    ]
 
-    result = random.choice(mock_results)
-    result["success"] = True
-    result["model"] = "mock-vision-v1 (本地模拟)"
-    return result
+def _local_analyze(image_path: str) -> dict:
+    """
+    Week 13: 目标端本地推理（近端边缘主机，不依赖外网）。
+
+    用 Pillow 对图片做真实的图像统计分析，确定性判断画面质量，
+    可复现、不随机。这是真实的本地推理（local-cv-v1），不是模拟输出。
+
+    判断规则：
+      - 暗像素占比 > 0.80            → 遮挡（镜头被覆盖，几乎全黑）
+      - 平均亮度 < 50                → 过暗
+      - 平均亮度 > 200 且亮像素 > 0.60 → 过曝
+      - 边缘方差过低且标准差过低      → 模糊
+      - 否则                         → 可用
+
+    返回结构与云端推理一致：{label, score, reasoning, success, model}
+    """
+    from PIL import Image, ImageStat, ImageFilter
+
+    abs_path = _resolve_path(image_path)
+
+    if not os.path.exists(abs_path):
+        return {
+            "success": False,
+            "error": f"图片文件不存在: {abs_path}",
+            "label": None,
+            "score": 0.0,
+            "reasoning": None,
+            "model": "local-cv-v1 (目标端本地推理)",
+        }
+
+    try:
+        img = Image.open(abs_path).convert("L")  # 转灰度图
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"读取图片失败: {e}",
+            "label": None,
+            "score": 0.0,
+            "reasoning": None,
+            "model": "local-cv-v1 (目标端本地推理)",
+        }
+
+    # 亮度统计
+    stat = ImageStat.Stat(img)
+    mean = stat.mean[0] if stat.mean else 0.0
+    stddev = stat.stddev[0] if stat.stddev else 0.0
+
+    # 像素分布
+    hist = img.histogram()
+    total = max(1, img.width * img.height)
+    dark_ratio = sum(hist[:40]) / total       # 亮度 < 40 的像素占比
+    bright_ratio = sum(hist[220:]) / total    # 亮度 > 220 的像素占比
+
+    # 边缘强度（模糊检测）
+    try:
+        edge_stat = ImageStat.Stat(img.filter(ImageFilter.FIND_EDGES))
+        edge_var = edge_stat.var[0] if edge_stat.var else 0.0
+    except Exception:
+        edge_var = 0.0
+
+    # 确定性判断
+    if dark_ratio > 0.80:
+        label = "遮挡"
+        score = min(0.98, 0.50 + dark_ratio)
+        reasoning = f"暗像素占比{dark_ratio * 100:.0f}%，画面大面积被遮挡"
+    elif mean < 50:
+        label = "过暗"
+        score = min(0.98, 0.50 + (50 - mean) / 100)
+        reasoning = f"平均亮度{mean:.0f}，环境光线不足"
+    elif mean > 200 and bright_ratio > 0.60:
+        label = "过曝"
+        score = min(0.98, 0.50 + bright_ratio * 0.40)
+        reasoning = f"平均亮度{mean:.0f}，画面过亮/泛白"
+    elif edge_var < 20.0 and stddev < 30:
+        label = "模糊"
+        score = min(0.95, 0.50 + (30 - stddev) / 60)
+        reasoning = f"边缘方差{edge_var:.1f}，画面细节不足"
+    else:
+        label = "可用"
+        score = min(0.95, 0.50 + stddev / 255)
+        reasoning = f"平均亮度{mean:.0f}，画面清晰可识别"
+
+    return {
+        "success": True,
+        "label": label,
+        "score": round(score, 2),
+        "reasoning": reasoning,
+        "model": "local-cv-v1 (目标端本地推理)",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -181,23 +253,13 @@ def analyze_image(image_path: str) -> dict:
             "error": "错误信息（仅失败时）"
         }
     """
-    # Mock 模式：未配置 API Key 时使用本地模拟
+    # Week 13: 目标端本地推理模式 — 未配置 API Key 时使用本地图像分析（不依赖外网）
     if _is_mock_mode():
-        print("[vision_agent] Mock 模式：未配置 OPENAI_API_KEY，使用本地模拟推理")
-        return _mock_analyze(image_path)
+        print("[vision_agent] 目标端本地推理模式：未配置 OPENAI_API_KEY，使用 local-cv-v1 本地图像分析")
+        return _local_analyze(image_path)
 
     # 将 URL 路径转换为绝对文件路径
-    if image_path.startswith("/static/"):
-        # 从 URL 路径提取文件名
-        filename = os.path.basename(image_path)
-        uploads_dir = os.path.join(
-            os.path.dirname(__file__), "static", "uploads"
-        )
-        abs_path = os.path.join(uploads_dir, filename)
-    elif os.path.isabs(image_path):
-        abs_path = image_path
-    else:
-        abs_path = image_path
+    abs_path = _resolve_path(image_path)
 
     # 检查文件是否存在
     if not os.path.exists(abs_path):

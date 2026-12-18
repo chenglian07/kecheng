@@ -1082,8 +1082,10 @@ def api_capabilities():
     except Exception:
         internet_ok = False
 
-    vision_mode = "real_api" if has_api_key and internet_ok else "mock_local"
-    llm_mode = "real_api" if has_api_key and internet_ok else "mock_local"
+    # Week 13: 视觉推理无 Key/断网时降级为「目标端本地推理」（真实 Pillow 图像分析，非随机），
+    # 语言对话降级为本地规则引擎。
+    vision_mode = "real_api" if has_api_key and internet_ok else "local_cv"
+    llm_mode = "real_api" if has_api_key and internet_ok else "local_rules"
 
     capabilities = [
         {
@@ -1112,25 +1114,25 @@ def api_capabilities():
         },
         {
             "name": "视觉推理",
-            "location": "服务器端（本地模拟）" if vision_mode == "mock_local" else "云端 API",
-            "location_tag": "server_local" if vision_mode == "mock_local" else "cloud",
+            "location": "目标端（近端边缘主机）" if vision_mode == "local_cv" else "云端 API",
+            "location_tag": "edge_local" if vision_mode == "local_cv" else "cloud",
             "mode": vision_mode,
             "local_fallback": True,
             "description": (
-                "Week 8: Mock 模式 — 本地随机模拟画面分析（无需联网）"
-                if vision_mode == "mock_local"
+                "Week 13: 目标端本地推理 local-cv-v1（Pillow 真实图像统计，无需联网，非随机）"
+                if vision_mode == "local_cv"
                 else "Week 8: 调用 OpenAI 兼容视觉大模型 API（需联网）"
             ),
         },
         {
             "name": "语言对话",
-            "location": "服务器端（本地模拟）" if llm_mode == "mock_local" else "云端 API",
-            "location_tag": "server_local" if llm_mode == "mock_local" else "cloud",
+            "location": "服务器端（本地规则引擎）" if llm_mode == "local_rules" else "云端 API",
+            "location_tag": "server_local" if llm_mode == "local_rules" else "cloud",
             "mode": llm_mode,
             "local_fallback": True,
             "description": (
-                "Week 4+11: Mock 模式 — 本地规则引擎模拟对话（无需联网）"
-                if llm_mode == "mock_local"
+                "Week 4+11: 本地规则引擎（确定性意图解析与多源上下文，无需联网）"
+                if llm_mode == "local_rules"
                 else "Week 4+11: 调用 OpenAI 兼容大模型 API（需联网）"
             ),
         },
@@ -1157,6 +1159,16 @@ def api_capabilities():
     return {
         "code": 0,
         "capabilities": capabilities,
+        "inference_records": [
+            {
+                "capability": "视觉推理",
+                "model": "local-cv-v1 (目标端本地推理)",
+                "location": "近端边缘主机（FastAPI 服务器本地，不依赖外网）",
+                "runtime": "Pillow 图像统计分析（平均亮度 / 暗像素占比 / 边缘方差）",
+                "mode": "local" if vision_mode == "local_cv" else "cloud",
+                "note": "Week 13 目标端真实推理接入记录：关闭外网后本地推理与反馈仍可用",
+            },
+        ],
         "network": {
             "internet_reachable": internet_ok,
             "has_api_key": has_api_key,

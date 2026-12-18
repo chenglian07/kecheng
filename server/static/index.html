@@ -1933,6 +1933,7 @@ function animateThree() {
     'device': '#00b894',
     'device+server': '#0984e3',
     'server_local': '#6c5ce7',
+    'edge_local': '#00cec9',
     'cloud': '#e17055',
     'browser': '#fdcb6e'
   };
@@ -1940,6 +1941,7 @@ function animateThree() {
     'device': '📡',
     'device+server': '📡🖥️',
     'server_local': '🖥️',
+    'edge_local': '🖥️⚡',
     'cloud': '☁️',
     'browser': '🌐'
   };
@@ -1954,8 +1956,8 @@ function animateThree() {
       caps.forEach(function(c){
         var tagColor = _locationColors[c.location_tag] || '#636e72';
         var icon = _locationIcons[c.location_tag] || '📦';
-        var modeLabel = c.mode === 'local' ? '本地' : c.mode === 'mock_local' ? 'Mock本地' : '云端API';
-        var modeColor = c.mode === 'local' ? '#00b894' : c.mode === 'mock_local' ? '#6c5ce7' : '#e17055';
+        var modeLabel = c.mode === 'local' ? '本地' : (c.mode === 'local_cv' || c.mode === 'local_rules') ? '本地推理' : '云端API';
+        var modeColor = c.mode === 'local' ? '#00b894' : (c.mode === 'local_cv' || c.mode === 'local_rules') ? '#00cec9' : '#e17055';
         html += '<tr style="border-bottom:1px solid #f0f0f0">';
         html += '<td style="padding:8px;font-weight:600">' + icon + ' ' + c.name + '</td>';
         html += '<td style="padding:8px"><span style="background:' + tagColor + ';color:#fff;padding:2px 8px;border-radius:10px;font-size:11px">' + c.location + '</span></td>';
@@ -1966,11 +1968,24 @@ function animateThree() {
       });
       html += '</table>';
 
+      // Week 13: 目标端推理接入记录
+      if(d.inference_records && d.inference_records.length) {
+        html += '<div style="margin-top:12px;padding:10px 12px;background:#e6fffa;border:1px solid #00cec9;border-radius:6px;font-size:12px">';
+        html += '<strong>⚡ 目标端推理接入记录（Week 13）</strong><br>';
+        d.inference_records.forEach(function(rec){
+          html += '· <strong>' + rec.capability + '</strong> — 模型 <code>' + rec.model + '</code><br>';
+          html += '&nbsp;&nbsp;运行位置: ' + rec.location + '<br>';
+          html += '&nbsp;&nbsp;实现方式: ' + rec.runtime + '<br>';
+          html += '&nbsp;&nbsp;' + rec.note;
+        });
+        html += '</div>';
+      }
+
       // 网络状态摘要
       html += '<div style="margin-top:12px;padding:8px 12px;background:' + (net.degraded_mode ? '#fff3cd' : '#d4edda') + ';border-radius:6px;font-size:12px">';
       html += '<strong>🌐 网络状态: </strong>';
       html += '公网可达: ' + (net.internet_reachable ? '<span style="color:#00b894">✅</span>' : '<span style="color:#d63031">❌</span>');
-      html += ' | API Key: ' + (net.has_api_key ? '<span style="color:#00b894">✅ 已配置</span>' : '<span style="color:#fdcb6e">⚠️ 未配置（Mock模式）</span>');
+      html += ' | API Key: ' + (net.has_api_key ? '<span style="color:#00b894">✅ 已配置（云端API）</span>' : '<span style="color:#fdcb6e">⚠️ 未配置（本地推理）</span>');
       if(net.degraded_mode) {
         html += '<br><span style="color:#856404">' + net.degraded_message + '</span>';
       }

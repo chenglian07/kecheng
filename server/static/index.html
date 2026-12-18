@@ -79,12 +79,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft Y
 /* Week 10: 系统状态面板 */
 .status-panel{background:#181b22;border:1px solid #2a2d35;border-radius:12px;padding:16px;margin-bottom:16px}
 .status-panel-title{font-size:14px;font-weight:600;color:#f0a500;margin-bottom:12px;display:flex;align-items:center;gap:8px}
-.status-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.status-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 @media(max-width:700px){.status-grid{grid-template-columns:1fr}}
 .status-item{background:#1e2128;border-radius:8px;padding:12px;border:1px solid #2a2d35;transition:border-color .3s}
 .status-item.stale{border-color:#f59e0b;background:rgba(245,158,11,.05)}
 .status-item.failed{border-color:#ef4444;background:rgba(239,68,68,.05)}
 .status-item.success{border-color:#22c55e}
+.status-item.missing{border-color:#636e72;border-style:dashed;background:rgba(99,110,114,.05)}
 .status-item-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .status-item-label{font-size:13px;font-weight:600;color:#e0e0e0}
 .status-badge{font-size:10px;padding:2px 8px;border-radius:4px;font-weight:700;text-transform:uppercase}
@@ -92,6 +93,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft Y
 .status-badge.stale{background:#f59e0b;color:#000}
 .status-badge.failed{background:#ef4444;color:#fff}
 .status-badge.unknown{background:#555;color:#fff}
+.status-badge.missing{background:#636e72;color:#fff}
 .status-item-detail{font-size:11px;color:#888;line-height:1.6}
 .status-item-detail .age{color:#4fc3f7;font-weight:600}
 .status-item-detail .age.stale{color:#f59e0b}
@@ -281,6 +283,17 @@ tr:hover td{background:#1a1d24}
         等待数据...
       </div>
       <div class="status-warning" id="statusNetworkWarning">⚠️ 设备可能离线</div>
+    </div>
+    <!-- 定位（GNSS）状态 -->
+    <div class="status-item missing" id="statusLocation">
+      <div class="status-item-header">
+        <span class="status-item-label">📍 定位（GNSS）</span>
+        <span class="status-badge missing" id="statusLocationBadge">未上线</span>
+      </div>
+      <div class="status-item-detail" id="statusLocationDetail">
+        硬件未集成 GNSS 模块，定位源缺失
+      </div>
+      <div class="status-warning" id="statusLocationWarning">⚠️ 无证据时不补造位置</div>
     </div>
   </div>
 </div>
@@ -745,8 +758,8 @@ function updateStatusItem(id, status, ageText, detailText, showWarning) {
   if (!item || !badge || !detail) return;
   
   // 移除旧状态类
-  item.classList.remove('success', 'stale', 'failed');
-  badge.classList.remove('success', 'stale', 'failed', 'unknown');
+  item.classList.remove('success', 'stale', 'failed', 'missing');
+  badge.classList.remove('success', 'stale', 'failed', 'unknown', 'missing');
   
   // 添加新状态
   if (status === 'success') {
@@ -761,6 +774,10 @@ function updateStatusItem(id, status, ageText, detailText, showWarning) {
     item.classList.add('failed');
     badge.classList.add('failed');
     badge.textContent = '失败';
+  } else if (status === 'missing') {
+    item.classList.add('missing');
+    badge.classList.add('missing');
+    badge.textContent = '未上线';
   } else {
     badge.classList.add('unknown');
     badge.textContent = '未尝试';
@@ -892,11 +909,20 @@ async function updateNetworkStatus() {
   }
 }
 
+// 获取并更新定位状态（Week 10: 定位源缺失标注）
+function updateLocationStatus() {
+  // ESP32-S3-EYE 硬件无 GNSS 模块，定位源未上线。
+  // 课程要求：无证据时不补造位置；缺失源明确标注，不假定全部硬件均已上线。
+  updateStatusItem('statusLocation', 'missing', null,
+    '硬件未集成 GNSS 模块<br>定位源未上线（缺失），不提供位置坐标', false);
+}
+
 // 定时刷新状态面板
 function refreshStatusPanel() {
   updateImuStatus();
   updateImageStatus();
   updateNetworkStatus();
+  updateLocationStatus();
 }
 
 // 初始化时立即刷新一次，然后每 5 秒刷新
@@ -1935,7 +1961,8 @@ function animateThree() {
     'server_local': '#6c5ce7',
     'edge_local': '#00cec9',
     'cloud': '#e17055',
-    'browser': '#fdcb6e'
+    'browser': '#fdcb6e',
+    'unavailable': '#636e72'
   };
   var _locationIcons = {
     'device': '📡',
@@ -1943,7 +1970,8 @@ function animateThree() {
     'server_local': '🖥️',
     'edge_local': '🖥️⚡',
     'cloud': '☁️',
-    'browser': '🌐'
+    'browser': '🌐',
+    'unavailable': '🚫'
   };
 
   window.fetchCapabilities = function() {
@@ -1956,8 +1984,8 @@ function animateThree() {
       caps.forEach(function(c){
         var tagColor = _locationColors[c.location_tag] || '#636e72';
         var icon = _locationIcons[c.location_tag] || '📦';
-        var modeLabel = c.mode === 'local' ? '本地' : (c.mode === 'local_cv' || c.mode === 'local_rules') ? '本地推理' : '云端API';
-        var modeColor = c.mode === 'local' ? '#00b894' : (c.mode === 'local_cv' || c.mode === 'local_rules') ? '#00cec9' : '#e17055';
+        var modeLabel = c.mode === 'local' ? '本地' : (c.mode === 'local_cv' || c.mode === 'local_rules') ? '本地推理' : c.mode === 'missing' ? '未上线' : '云端API';
+        var modeColor = c.mode === 'local' ? '#00b894' : (c.mode === 'local_cv' || c.mode === 'local_rules') ? '#00cec9' : c.mode === 'missing' ? '#636e72' : '#e17055';
         html += '<tr style="border-bottom:1px solid #f0f0f0">';
         html += '<td style="padding:8px;font-weight:600">' + icon + ' ' + c.name + '</td>';
         html += '<td style="padding:8px"><span style="background:' + tagColor + ';color:#fff;padding:2px 8px;border-radius:10px;font-size:11px">' + c.location + '</span></td>';

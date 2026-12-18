@@ -1105,6 +1105,14 @@ def api_capabilities():
             "description": "OV2640 摄像头，设备端拍照后上传至服务器",
         },
         {
+            "name": "定位（GNSS）",
+            "location": "未上线（硬件不支持）",
+            "location_tag": "unavailable",
+            "mode": "missing",
+            "local_fallback": False,
+            "description": "Week 10: ESP32-S3-EYE 无 GNSS 模块，定位源缺失；无证据时不补造位置",
+        },
+        {
             "name": "按键求助事件",
             "location": "ESP32 设备端 + 服务器",
             "location_tag": "device+server",
